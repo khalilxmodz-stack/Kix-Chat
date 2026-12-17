@@ -1,9 +1,11 @@
 package com.kixchat.app
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -13,18 +15,34 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var messageList: LinearLayout
     private lateinit var messageScroll: ScrollView
+    private lateinit var modelStatus: TextView
+    private lateinit var importButton: Button
+    private lateinit var sendButton: Button
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private var engineAvailable = false
+    private var modelLoaded = false
+
+    companion object {
+        private const val REQUEST_MODEL = 4102
+        private const val MAX_MODEL_FILE_BYTES = 1024L * 1024L * 1024L
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(11, 16, 32)
         window.navigationBarColor = Color.rgb(11, 16, 32)
 
-        val engineStatus = try {
-            NativeBridge.engineVersion()
+        val engineVersion = try {
+            NativeBridge.engineVersion().also { engineAvailable = true }
         } catch (_: UnsatisfiedLinkError) {
             "المحرك الأصلي غير متاح"
         } catch (_: Exception) {
@@ -41,7 +59,7 @@ class MainActivity : Activity() {
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(16))
+            setPadding(0, 0, 0, dp(12))
         }
 
         val title = TextView(this).apply {
@@ -56,15 +74,27 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(139, 157, 184))
             setPadding(0, dp(4), 0, 0)
         }
-        val engineLabel = TextView(this).apply {
-            text = engineStatus
+        modelStatus = TextView(this).apply {
+            text = if (engineAvailable) {
+                "$engineVersion\nلم يتم تحميل نموذج بعد"
+            } else {
+                engineVersion
+            }
             textSize = 11f
             setTextColor(Color.rgb(96, 214, 177))
-            setPadding(0, dp(7), 0, 0)
+            setPadding(0, dp(7), 0, dp(4))
+        }
+        importButton = Button(this).apply {
+            text = "استيراد نموذج KIX (.kix)"
+            textSize = 13f
+            isAllCaps = false
+            isEnabled = engineAvailable
+            setOnClickListener { openModelPicker() }
         }
         header.addView(title)
         header.addView(subtitle)
-        header.addView(engineLabel)
+        header.addView(modelStatus)
+        header.addView(importButton)
         root.addView(header)
 
         messageList = LinearLayout(this).apply {
@@ -109,7 +139,7 @@ class MainActivity : Activity() {
             background = roundedBackground(Color.rgb(24, 34, 53), dp(16).toFloat())
         }
 
-        val send = Button(this).apply {
+        sendButton = Button(this).apply {
             text = "إرسال"
             textSize = 14f
             isAllCaps = false
@@ -124,7 +154,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         inputRow.addView(
-            send,
+            sendButton,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 dp(52)
@@ -134,26 +164,132 @@ class MainActivity : Activity() {
         )
         root.addView(inputRow)
 
-        send.setOnClickListener {
+        sendButton.setOnClickListener {
             val prompt = input.text.toString().trim()
             if (prompt.isNotEmpty()) {
                 addMessage("أنت", prompt, fromUser = true)
                 input.text.clear()
-                addMessage(
-                    "Kix Chat",
-                    "تم استلام رسالتك. نموذج اللغة لم يُدرّب أو يُثبّت داخل التطبيق بعد؛ هذه النسخة تختبر الواجهة ومحرك C++ فقط.",
-                    fromUser = false
-                )
+                generateReply(prompt)
             }
         }
 
         addMessage(
             "Kix Chat",
-            "مرحباً! هذه النسخة التأسيسية من Kix Chat. نعمل حالياً على بناء النموذج اللغوي من الصفر. لن يتم إرسال رسائلك إلى خادم خارجي.",
+            "مرحباً! استورد ملف KIXM الذي تم تصديره من أداة التدريب لتفعيل التوليد المحلي.\n" +
+                "هذه نسخة تجريبية من محرك CPU؛ جودة الإجابة تعتمد على بيانات النموذج وتدريبه.",
             fromUser = false
         )
-
         setContentView(root)
+    }
+
+    private fun openModelPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+        }
+        startActivityForResult(intent, REQUEST_MODEL)
+    }
+
+    @Deprecated("Uses the platform document picker for broad Android compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_MODEL || resultCode != Activity.RESULT_OK) return
+        val uri = data?.data ?: return
+        importModel(uri)
+    }
+
+    private fun importModel(uri: Uri) {
+        importButton.isEnabled = false
+        modelStatus.text = "يتم نسخ وفحص النموذج..."
+        worker.execute {
+            var importedFile: File? = null
+            var failure: String? = null
+            try {
+                val destination = File(filesDir, "kix_model.kix")
+                val temporary = File(filesDir, "kix_model.kix.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(temporary).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > MAX_MODEL_FILE_BYTES) {
+                                throw IOException("ملف النموذج أكبر من الحد المسموح (1 GB)")
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                        output.fd.sync()
+                    }
+                } ?: throw IOException("تعذر فتح الملف المحدد")
+
+                if (!temporary.renameTo(destination)) {
+                    temporary.copyTo(destination, overwrite = true)
+                    temporary.delete()
+                }
+                val loaded = NativeBridge.loadModel(destination.absolutePath)
+                if (!loaded) {
+                    failure = NativeBridge.lastError().ifBlank { "صيغة النموذج غير مدعومة" }
+                    destination.delete()
+                } else {
+                    importedFile = destination
+                }
+            } catch (error: Exception) {
+                failure = error.message ?: "فشل استيراد النموذج"
+            }
+
+            runOnUiThread {
+                importButton.isEnabled = engineAvailable
+                modelLoaded = importedFile != null
+                if (modelLoaded) {
+                    modelStatus.text = "النموذج محمّل محلياً: ${importedFile?.length()} bytes"
+                    addMessage("Kix Chat", "تم تحميل نموذج KIX بنجاح. التوليد يعمل محلياً على الجهاز.", false)
+                } else {
+                    modelStatus.text = "لم يتم تحميل نموذج"
+                    addMessage("Kix Chat", "فشل تحميل النموذج: $failure", false)
+                }
+            }
+        }
+    }
+
+    private fun generateReply(prompt: String) {
+        if (!engineAvailable || !modelLoaded) {
+            addMessage(
+                "Kix Chat",
+                "استورد ملف نموذج KIX أولاً باستخدام الزر الموجود أعلى الشاشة.",
+                fromUser = false
+            )
+            return
+        }
+
+        sendButton.isEnabled = false
+        modelStatus.text = "KIX يولّد النص محلياً..."
+        worker.execute {
+            try {
+                val response = NativeBridge.generate(prompt, 64)
+                val error = NativeBridge.lastError()
+                runOnUiThread {
+                    sendButton.isEnabled = true
+                    modelStatus.text = "النموذج يعمل محلياً"
+                    if (response.isNotEmpty()) {
+                        addMessage("Kix Chat", response, fromUser = false)
+                    } else {
+                        addMessage(
+                            "Kix Chat",
+                            error.ifBlank { "لم ينتج النموذج نصاً في هذه المحاولة." },
+                            fromUser = false
+                        )
+                    }
+                }
+            } catch (exception: Exception) {
+                runOnUiThread {
+                    sendButton.isEnabled = true
+                    modelStatus.text = "المحرك جاهز"
+                    addMessage("Kix Chat", "حدث خطأ في التوليد: ${exception.message}", false)
+                }
+            }
+        }
     }
 
     private fun addMessage(sender: String, body: String, fromUser: Boolean) {
@@ -197,4 +333,9 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
+    }
 }

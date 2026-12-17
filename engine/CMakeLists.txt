@@ -5,6 +5,7 @@ option(KIX_BUILD_TESTS "Build Kix native unit tests" OFF)
 
 add_library(kix_core STATIC
     src/tokenizer.cpp
+    src/inference.cpp
 )
 
 target_include_directories(kix_core
@@ -25,9 +26,15 @@ endif()
 
 if(KIX_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
-    add_executable(kix_tokenizer_test
-        tests/tokenizer_test.cpp
-    )
+
+    add_executable(kix_tokenizer_test tests/tokenizer_test.cpp)
     target_link_libraries(kix_tokenizer_test PRIVATE kix_core)
     add_test(NAME kix_tokenizer_test COMMAND kix_tokenizer_test)
+
+    add_executable(kix_inference_test tests/inference_test.cpp)
+    target_link_libraries(kix_inference_test PRIVATE kix_core)
+    add_test(NAME kix_inference_test COMMAND kix_inference_test)
+
+    add_executable(kix_infer_cli tests/inference_cli.cpp)
+    target_link_libraries(kix_infer_cli PRIVATE kix_core)
 endif()

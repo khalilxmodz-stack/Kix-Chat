@@ -6,13 +6,14 @@ plugins {
 android {
     namespace = "com.kixchat.app"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.kixchat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += setOf("armeabi-v7a", "arm64-v8a")
