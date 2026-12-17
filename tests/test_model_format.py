@@ -41,7 +41,7 @@ class KixModelFormatTests(unittest.TestCase):
         content = bytearray(self.path.read_bytes())
         content[-1] ^= 0x5A
         self.path.write_bytes(content)
-        with self.assertRaisesRegex(ValueError, "checksum"):
+        with self.assertRaisesRegex(ValueError, "corrupt"):
             validate_kix_model(self.path)
 
     def test_unsupported_vocabulary_is_rejected(self) -> None:
