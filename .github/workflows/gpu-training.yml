@@ -1,0 +1,58 @@
+name: Kix GPU training (self-hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      corpus:
+        description: Path to a reviewed, cleaned corpus available in the runner workspace
+        required: true
+        default: training/data/clean_corpus.txt
+      steps:
+        description: Total optimizer steps
+        required: true
+        default: "10000"
+      resume:
+        description: Optional checkpoint path available on the runner
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pretrain:
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 1440
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check CUDA and install training dependencies
+        run: |
+          nvidia-smi
+          python -m pip install --upgrade pip
+          python -m pip install -r training/requirements.txt
+          python -c "import torch; assert torch.cuda.is_available(), 'CUDA is required'"
+      - name: Verify corpus is present
+        env:
+          CORPUS: ${{ inputs.corpus }}
+        run: test -s "$CORPUS"
+      - name: Train or resume Kix from random initialization
+        env:
+          CORPUS: ${{ inputs.corpus }}
+          STEPS: ${{ inputs.steps }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          EXTRA=()
+          if [ -n "$RESUME" ]; then EXTRA+=(--resume "$RESUME"); fi
+          python training/train.py --data "$CORPUS" --device cuda --require-cuda \
+            --precision bf16 --steps "$STEPS" --checkpoint-interval 500 \
+            --output artifacts/kix-pretrain.pt "${EXTRA[@]}"
+      - name: Upload checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: kix-gpu-checkpoint
+          path: artifacts/kix-pretrain.pt
+          if-no-files-found: error
+          retention-days: 30
