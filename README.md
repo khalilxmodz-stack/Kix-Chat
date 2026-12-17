@@ -13,7 +13,7 @@
 
 ## Repository layout
 
-- `android/` — Android application (Kotlin).
+- `android/` — Android application and its Gradle build.
 - `engine/` — native C++ engine foundation and byte tokenizer.
 - `training/` — PyTorch Transformer and training pipeline written for Kix.
 - `tests/` — Python tests.
@@ -23,7 +23,7 @@
 
 Open the `android/` directory in Android Studio with JDK 17 and Android SDK 35 installed. The project uses Android Gradle Plugin 8.7.3, Kotlin 2.0.21, CMake 3.22.1, and NDK 27.2.12479018.
 
-From a machine with Gradle 8.9 installed:
+From inside the `android/` directory, with Gradle 8.9 installed:
 
 ```sh
 gradle --no-daemon :app:assembleDebug
