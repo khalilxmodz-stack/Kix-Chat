@@ -29,6 +29,19 @@ class CleanCorpusTests(unittest.TestCase):
             self.assertEqual(report["kept"], 1)
             self.assertEqual(report["exact_duplicate"], 1)
             self.assertNotIn("test@example.com", text)
+            self.assertEqual(report["deduplication_storage"],
+                             "temporary SQLite database on disk")
+
+    def test_oversized_documents_are_skipped_without_buffering_them(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "large.txt"
+            target = root / "clean.txt"
+            valid = "هذه وثيقة عربية مفيدة تحتوي على معلومات تعليمية واضحة ومفصلة. " * 4
+            source.write_text(valid + "\n\n" + ("نص طويل " * 200) + "\n\n", encoding="utf-8")
+            report = clean_corpus(source, target, min_chars=40, max_chars=300)
+            self.assertEqual(report["kept"], 1)
+            self.assertEqual(report["too_long"], 1)
 
 
 if __name__ == "__main__":

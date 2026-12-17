@@ -36,23 +36,27 @@ jobs:
           python -c "import torch; assert torch.cuda.is_available(), 'CUDA is required'"
       - name: Verify corpus is present
         env:
-          CORPUS: ${{ inputs.corpus }}
+          CORPUS: \${{ inputs.corpus }}
         run: test -s "$CORPUS"
       - name: Train or resume Kix from random initialization
         env:
-          CORPUS: ${{ inputs.corpus }}
-          STEPS: ${{ inputs.steps }}
-          RESUME: ${{ inputs.resume }}
+          CORPUS: \${{ inputs.corpus }}
+          STEPS: \${{ inputs.steps }}
+          RESUME: \${{ inputs.resume }}
         run: |
           EXTRA=()
           if [ -n "$RESUME" ]; then EXTRA+=(--resume "$RESUME"); fi
           python training/train.py --data "$CORPUS" --device cuda --require-cuda \
-            --precision bf16 --steps "$STEPS" --checkpoint-interval 500 \
-            --output artifacts/kix-pretrain.pt "${EXTRA[@]}"
-      - name: Upload checkpoint
+            --precision bf16 --sdpa --gradient-checkpointing \
+            --steps "$STEPS" --checkpoint-interval 500 \
+            --metrics artifacts/kix-training-metrics.jsonl \
+            --output artifacts/kix-pretrain.pt "\${EXTRA[@]}"
+      - name: Upload checkpoint and measured training metrics
         uses: actions/upload-artifact@v4
         with:
-          name: kix-gpu-checkpoint
-          path: artifacts/kix-pretrain.pt
+          name: kix-gpu-training-results
+          path: |
+            artifacts/kix-pretrain.pt
+            artifacts/kix-training-metrics.jsonl
           if-no-files-found: error
           retention-days: 30

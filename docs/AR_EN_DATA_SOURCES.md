@@ -1,49 +1,70 @@
 # Arabic and English source-data track
 
-## Candidate: Wikimedia Wikipedia dumps
+## Large source candidate: Wikimedia Wikipedia dumps
 
-Wikimedia publishes monthly project dumps, including Arabic and English Wikipedia
-content. The dumps are downloadable and reusable, but are large, are not guaranteed
-to be complete or internally consistent, and should be treated as source material
-rather than a finished model-training corpus.
+Kix now includes a downloader for the official current-article XML dumps.
+
+    python training/download_wikimedia.py --languages ar en
+
+The command downloads the latest Arabic and English pages-articles-multistream
+files to training/data/downloads/. It resumes an interrupted .part file when
+the server supports HTTP Range, checks available disk space, computes SHA-256,
+and writes a .source.json provenance record. The dumps are intentionally kept
+outside Git; they are multi-gigabyte source files and should live on a data disk.
+
+The downloader is acquisition only. It sets rights_confirmed=false and records
+the review requirement; it does not silently grant permission to train. Wikipedia
+contributor text is generally offered under CC BY-SA 4.0 (with GFDL terms and
+applicable exceptions), but articles can quote third-party material. Review the
+current terms and the actual snapshot before setting any manifest entry to
+rights_confirmed=true.
 
 - Dump index: https://dumps.wikimedia.org/
 - Data-dump overview: https://meta.wikimedia.org/wiki/Data_dumps
-- Terms of Use and content licensing: https://foundation.wikimedia.org/wiki/Terms_of_Use
+- Terms of Use: https://foundation.wikimedia.org/wiki/Terms_of_Use
 
-The Wikimedia Terms of Use state that contributor-authored text is licensed under
-CC BY-SA 4.0 and the GFDL, subject to the applicable terms and exceptions. Review
-the current legal terms and the specific dump's metadata before selecting the
-license identifier used in a Kix manifest. Wikimedia articles can also quote
-third-party material, so license review and filtering remain necessary.
+## Import the downloaded dumps
 
-## Import a local dump
+After downloading, stream each XML dump into UTF-8 text and a per-page attribution
+JSONL file:
 
-The repository includes a streaming importer for current-revision pages-articles
-XML dumps compressed as bz2/gzip or uncompressed XML. It retains page/revision URLs
-in a separate JSONL attribution file and ignores talk namespaces and redirects.
+    python training/import_mediawiki_xml.py \
+      --dump training/data/downloads/arwiki-latest-pages-articles-multistream.xml.bz2 \
+      --wiki-code ar \
+      --source-url https://dumps.wikimedia.org/arwiki/latest/arwiki-latest-pages-articles-multistream.xml.bz2 \
+      --license CC-BY-SA-4.0 \
+      --output training/data/sources/arwiki.txt \
+      --attribution-output training/data/sources/arwiki.attribution.jsonl
 
-Example after downloading an Arabic dump:
+    python training/import_mediawiki_xml.py \
+      --dump training/data/downloads/enwiki-latest-pages-articles-multistream.xml.bz2 \
+      --wiki-code en \
+      --source-url https://dumps.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles-multistream.xml.bz2 \
+      --license CC-BY-SA-4.0 \
+      --output training/data/sources/enwiki.txt \
+      --attribution-output training/data/sources/enwiki.attribution.jsonl
 
-```sh
-python training/import_mediawiki_xml.py \
-  --dump /data/arwiki-pages-articles.xml.bz2 \
-  --wiki-code ar \
-  --source-url https://dumps.wikimedia.org/arwiki/<dump-date>/arwiki-<dump-date>-pages-articles.xml.bz2 \
-  --license CC-BY-SA-4.0 \
-  --output training/data/sources/arwiki.txt \
-  --attribution-output training/data/sources/arwiki.attribution.jsonl
-```
+Each import writes a report containing source, dump, text and attribution hashes.
+It always sets rights_confirmed=false. Inspect the source terms, attribution
+metadata, exceptions and share-alike implications. After that review, register
+the exact file hashes and paths in training/data/dataset_manifest.json; include
+attribution_path and attribution_sha256 for the page-level metadata. The corpus
+builder verifies both text and attribution hashes and rejects unconfirmed rights.
 
-Repeat for English with `--wiki-code en` and separate output paths. Replace the
-illustrative dump-date path with the exact URL and date actually downloaded.
+## Prepare a reviewed corpus
 
-The importer writes an import report with dump/text/attribution SHA-256 values and
-sets `rights_confirmed=false`. This is intentional: a maintainer must review the
-source, current license, exceptions, and attribution/share-alike obligations before
-manually adding the resulting text file to `dataset_manifest.json` with
-`rights_confirmed=true`. The corpus-preparation step rejects unreviewed inputs.
+    python training/prepare_corpus.py
+    python training/clean_corpus.py \
+      --input training/data/curated_corpus.txt \
+      --output training/data/clean_corpus.txt
 
-No Wikimedia dump is checked into this repository, and no large dataset has yet
-been downloaded or trained. This avoids embedding multi-gigabyte source data in Git
-and avoids claiming that unreviewed data has cleared rights review.
+The preparation step now copies source files in 1 MiB chunks instead of loading
+all source files into Python strings. The cleaner streams one document at a time
+and stores exact/near-duplicate indexes in a temporary SQLite database on disk.
+It still uses heuristic PII/unsafe-content screening, not a semantic safety
+classifier; manually inspect samples and all rights records.
+
+training/data/source_catalog.json lists the supported large source candidates.
+It is a source registry, not a rights approval.
+training/data/downloads/ and training/data/sources/ are git-ignored to avoid
+committing huge data or accidental user files.

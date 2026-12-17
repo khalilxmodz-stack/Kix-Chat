@@ -15,3 +15,11 @@ checkpoints/
 *.pth
 *.onnx
 .DS_Store
+
+# Downloaded source dumps and generated corpora are intentionally not committed.
+training/data/downloads/
+training/data/sources/
+training/data/*corpus*.txt
+training/data/*.sqlite
+training/data/*.db
+training/data/*.metrics.jsonl

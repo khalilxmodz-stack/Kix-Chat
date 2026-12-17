@@ -17,24 +17,26 @@ Status labels describe repository implementation, not model capability.
 - [x] Android document-picker import into app-private model storage.
 - [x] Unit tests for parser and invalid model input.
 - [x] PyTorch-to-C++ greedy token parity test in CI.
-- [ ] Quantized int8/int4 formats and mobile performance optimization.
-- [ ] KV cache and incremental decoding.
-- [ ] Native-versus-PyTorch numerical parity on a wider model/test matrix.
+- [x] Per-request KV cache and experimental INT8/INT4 export support.
+- [ ] Optimized ARM SIMD/NEON kernels and on-device memory benchmarks.
 
 ## Phase 2 — trustworthy training data
 - [x] Local dataset manifest schema and SHA-256 verification.
 - [x] License allowlist and explicit rights-confirmation checks.
 - [x] Corpus preparation report with source provenance.
 - [x] Streaming Wikimedia XML importer with page/revision attribution output.
-- [ ] Add large, independently reviewed Arabic datasets.
-- [ ] Add large, independently reviewed English datasets.
-- [ ] Deduplicate, normalize, and filter low-quality or sensitive data.
-- [ ] Establish train/validation/test splits and benchmark suites.
+- [x] Resumable downloader for large Arabic/English Wikipedia article dumps.
+- [x] Streaming corpus preparation and disk-backed duplicate indexes.
+- [ ] Human legal review of each downloaded source and its attribution obligations.
+- [ ] Add independently reviewed, high-quality Arabic and English datasets.
+- [ ] Establish document-level train/validation/test splits and benchmark suites.
 
 ## Phase 3 — capable assistant behavior
-- [ ] Scale pretraining with resumable checkpoints, schedules, and distributed training support.
+- [x] Resumable pretraining checkpoints with optimizer/scaler/RNG state.
+- [x] Train/validation loss logs and RAM/VRAM measurements.
+- [x] Memory-mapped corpus loading, optional SDPA and activation checkpointing.
+- [ ] Run a real long-duration GPU pretraining job and publish its metrics/checkpoint.
 - [ ] Add Arabic/English instruction datasets with provenance and safety review.
-- [ ] Supervised instruction tuning and conversational formatting.
 - [ ] Evaluate factuality, reasoning, Arabic quality, and safety.
 - [ ] Quantize the validated model for device memory and speed.
 
@@ -45,4 +47,7 @@ Status labels describe repository implementation, not model capability.
 - [ ] Benchmark latency, memory, battery, and thermal behavior on ARMv7/ARM64 phones.
 - [ ] Reproducible release builds and model cards.
 
-The repository's small bootstrap corpus is a software fixture, not a large licensed training collection or a trained conversational assistant.
+The repository's small bootstrap corpus is only a software fixture. A downloader,
+training loop, or passing CI suite is not evidence of a trained assistant: Kix
+still needs a reviewed corpus, an actual GPU run, recorded validation metrics and
+held-out quality evaluation.

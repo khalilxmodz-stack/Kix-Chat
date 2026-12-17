@@ -1,0 +1,31 @@
+{
+  "format": "kix-source-catalog-v1",
+  "purpose": "Large Arabic and English source candidates. These records are not training approvals.",
+  "sources": [
+    {
+      "id": "arwiki-latest-pages-articles",
+      "name": "Arabic Wikipedia current article dump",
+      "language": "ar",
+      "download_url": "https://dumps.wikimedia.org/arwiki/latest/arwiki-latest-pages-articles-multistream.xml.bz2",
+      "license_candidate": "CC-BY-SA-4.0",
+      "terms_url": "https://foundation.wikimedia.org/wiki/Terms_of_Use",
+      "rights_confirmed": false,
+      "review_required": true,
+      "attribution_required": true,
+      "importer": "training/import_mediawiki_xml.py"
+    },
+    {
+      "id": "enwiki-latest-pages-articles",
+      "name": "English Wikipedia current article dump",
+      "language": "en",
+      "download_url": "https://dumps.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles-multistream.xml.bz2",
+      "license_candidate": "CC-BY-SA-4.0",
+      "terms_url": "https://foundation.wikimedia.org/wiki/Terms_of_Use",
+      "rights_confirmed": false,
+      "review_required": true,
+      "attribution_required": true,
+      "importer": "training/import_mediawiki_xml.py"
+    }
+  ],
+  "important": "Wikimedia text may include third-party quotations and other exceptions. Do not set rights_confirmed=true until a human has reviewed the actual dump, terms, attribution and share-alike obligations."
+}

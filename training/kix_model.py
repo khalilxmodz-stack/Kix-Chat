@@ -1,8 +1,4 @@
-"""A small decoder-only Transformer implemented for Kix Chat.
-
-All parameters are initialized from scratch. No pretrained model or external
-model weights are loaded by this module.
-"""
+"""A small decoder-only Transformer implemented for Kix Chat."""
 
 from __future__ import annotations
 
@@ -11,6 +7,7 @@ from dataclasses import asdict, dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 @dataclass
@@ -48,20 +45,29 @@ class CausalSelfAttention(nn.Module):
         mask = torch.tril(torch.ones(config.block_size, config.block_size))
         self.register_buffer("causal_mask", mask.view(1, 1, config.block_size, config.block_size))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, use_sdpa: bool = False) -> torch.Tensor:
         batch_size, sequence_length, channels = x.shape
         qkv = self.qkv(x).view(
             batch_size, sequence_length, 3, self.n_head, self.head_dim
         )
         query, key, value = qkv.permute(2, 0, 3, 1, 4).unbind(0)
 
-        scores = (query @ key.transpose(-2, -1)) * (self.head_dim ** -0.5)
-        mask = self.causal_mask[:, :, :sequence_length, :sequence_length]
-        scores = scores.masked_fill(mask == 0, torch.finfo(scores.dtype).min)
-        weights = F.softmax(scores, dim=-1)
-        weights = self.attention_dropout(weights)
+        if use_sdpa and hasattr(F, "scaled_dot_product_attention"):
+            # PyTorch can select FlashAttention or a memory-efficient backend
+            # on supported GPUs, avoiding the full B x H x T x T score tensor.
+            attended = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=None,
+                dropout_p=self.attention_dropout.p if self.training else 0.0,
+                is_causal=True,
+            )
+        else:
+            scores = (query @ key.transpose(-2, -1)) * (self.head_dim ** -0.5)
+            mask = self.causal_mask[:, :, :sequence_length, :sequence_length]
+            scores = scores.masked_fill(mask == 0, torch.finfo(scores.dtype).min)
+            weights = F.softmax(scores, dim=-1)
+            weights = self.attention_dropout(weights)
+            attended = weights @ value
 
-        attended = weights @ value
         attended = attended.transpose(1, 2).contiguous().view(
             batch_size, sequence_length, channels
         )
@@ -90,24 +96,26 @@ class TransformerBlock(nn.Module):
         self.ln_feed_forward = nn.LayerNorm(config.n_embd)
         self.feed_forward = FeedForward(config)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.attention(self.ln_attention(x))
+    def forward(self, x: torch.Tensor, use_sdpa: bool = False) -> torch.Tensor:
+        x = x + self.attention(self.ln_attention(x), use_sdpa=use_sdpa)
         x = x + self.feed_forward(self.ln_feed_forward(x))
         return x
 
 
 class KixLanguageModel(nn.Module):
-    """Decoder-only Transformer trained with next-token prediction."""
+    """Decoder-only language model trained with next-byte prediction."""
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
         config.validate()
         self.config = config
+        self.use_sdpa = False
+        self.gradient_checkpointing = False
         self.token_embedding = nn.Embedding(config.vocab_size, config.n_embd)
         self.position_embedding = nn.Embedding(config.block_size, config.n_embd)
         self.embedding_dropout = nn.Dropout(config.dropout)
-        self.blocks = nn.Sequential(
-            *(TransformerBlock(config) for _ in range(config.n_layer))
+        self.blocks = nn.ModuleList(
+            [TransformerBlock(config) for _ in range(config.n_layer)]
         )
         self.final_norm = nn.LayerNorm(config.n_embd)
         self.language_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
@@ -139,7 +147,11 @@ class KixLanguageModel(nn.Module):
         positions = torch.arange(sequence_length, device=token_ids.device)
         x = self.token_embedding(token_ids) + self.position_embedding(positions)
         x = self.embedding_dropout(x)
-        x = self.blocks(x)
+        for block in self.blocks:
+            if self.training and self.gradient_checkpointing:
+                x = checkpoint(block, x, self.use_sdpa, use_reentrant=False)
+            else:
+                x = block(x, use_sdpa=self.use_sdpa)
         logits = self.language_head(self.final_norm(x))
 
         loss = None
@@ -168,7 +180,7 @@ class KixLanguageModel(nn.Module):
         self.eval()
         try:
             for _ in range(max_new_tokens):
-                context = token_ids[:, -self.config.block_size :]
+                context = token_ids[:, -self.config.block_size:]
                 logits, _ = self(context)
                 next_token_logits = logits[:, -1, :] / temperature
                 if top_k is not None:

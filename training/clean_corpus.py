@@ -1,7 +1,7 @@
-"""Clean, filter and deduplicate a provenance-reviewed Kix text corpus.
+"""Clean and deduplicate large corpora with bounded document memory.
 
-The script deliberately uses conservative, auditable heuristics. It is not a
-substitute for human review or a semantic safety classifier.
+Documents are streamed to disk. Exact hashes and SimHash bands are stored in a
+temporary SQLite database instead of an ever-growing Python set/dictionary.
 """
 
 from __future__ import annotations
@@ -11,8 +11,9 @@ import hashlib
 import html
 import json
 import re
+import sqlite3
+import tempfile
 import unicodedata
-from collections import defaultdict
 from pathlib import Path
 from typing import Iterable
 
@@ -27,22 +28,50 @@ CARD = re.compile(r"(?<!\d)(?:\d[ -]*?){13,19}(?!\d)")
 SECRET = re.compile(r"(?i)\b(?:api[_ -]?key|secret[_ -]?key|password)\s*[:=]\s*\S+")
 
 
-def source_documents(path: Path) -> Iterable[str]:
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def source_documents(path: Path, max_chars: int = 50000) -> Iterable[str | None]:
+    """Yield one document at a time; None represents a document over max_chars."""
     if path.suffix.lower() == ".jsonl":
         with path.open("r", encoding="utf-8") as stream:
             for line in stream:
                 if not line.strip():
                     continue
+                if len(line) > max_chars * 2:
+                    yield None
+                    continue
                 item = json.loads(line)
                 if isinstance(item, dict):
                     value = item.get("text", item.get("content", item.get("wikitext", "")))
                     if isinstance(value, str):
-                        yield value
+                        yield value if len(value) <= max_chars else None
     else:
-        raw = path.read_text(encoding="utf-8")
-        for block in re.split(r"\n\s*\n", raw):
-            if block.strip():
-                yield block
+        buffer: list[str] = []
+        length = 0
+        oversized = False
+        with path.open("r", encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    if buffer or oversized:
+                        yield None if oversized else "".join(buffer)
+                    buffer.clear()
+                    length = 0
+                    oversized = False
+                    continue
+                length += len(line)
+                if length > max_chars:
+                    buffer.clear()
+                    oversized = True
+                elif not oversized:
+                    buffer.append(line)
+        if buffer or oversized:
+            yield None if oversized else "".join(buffer)
 
 
 def clean_text(text: str) -> str:
@@ -93,70 +122,113 @@ def hamming(left: int, right: int) -> int:
     return (left ^ right).bit_count()
 
 
-def clean_corpus(input_path: Path, output_path: Path, min_chars: int = 80,
-                 max_chars: int = 50000, near_distance: int = 3,
-                 unsafe_patterns: tuple[re.Pattern[str], ...] = DEFAULT_UNSAFE) -> dict:
-    seen_exact: set[str] = set()
-    buckets: dict[tuple[int, int], list[int]] = defaultdict(list)
-    kept: list[str] = []
-    stats = {"seen": 0, "kept": 0, "too_short": 0, "too_long": 0,
-             "pii_or_secret": 0, "unsafe_heuristic": 0, "exact_duplicate": 0,
-             "near_duplicate": 0, "unknown_language": 0}
-    for raw in source_documents(input_path):
-        stats["seen"] += 1
-        text = clean_text(raw)
-        if len(text) < min_chars:
-            stats["too_short"] += 1
-            continue
-        if len(text) > max_chars:
-            stats["too_long"] += 1
-            continue
-        if EMAIL.search(text) or PHONE.search(text) or CARD.search(text) or SECRET.search(text):
-            stats["pii_or_secret"] += 1
-            continue
-        if any(pattern.search(text) for pattern in unsafe_patterns):
-            stats["unsafe_heuristic"] += 1
-            continue
-        if language_hint(text) == "unknown":
-            stats["unknown_language"] += 1
-            continue
-        digest = hashlib.sha256(text.casefold().encode("utf-8")).hexdigest()
-        if digest in seen_exact:
-            stats["exact_duplicate"] += 1
-            continue
-        fingerprint = simhash(text)
-        candidate_ids: set[int] = set()
-        parts = [(fingerprint >> (16 * slot)) & 0xFFFF for slot in range(4)]
-        for slot, part in enumerate(parts):
-            candidate_ids.update(buckets[(slot, part)])
-        if near_distance >= 0 and any(
-            hamming(fingerprint, old) <= near_distance
-            for old in list(candidate_ids)[:1000]
-        ):
-            stats["near_duplicate"] += 1
-            continue
-        seen_exact.add(digest)
-        doc_id = len(kept)
-        kept.append(text)
-        for slot, part in enumerate(parts):
-            bucket = buckets[(slot, part)]
-            if len(bucket) < 1000:
-                bucket.append(fingerprint)
-        stats["kept"] += 1
-
-    if not kept:
-        raise ValueError("No documents survived cleaning; inspect input or lower --min-chars.")
+def clean_corpus(
+    input_path: Path,
+    output_path: Path,
+    min_chars: int = 80,
+    max_chars: int = 50000,
+    near_distance: int = 3,
+    unsafe_patterns: tuple[re.Pattern[str], ...] = DEFAULT_UNSAFE,
+) -> dict:
+    if min_chars < 1 or max_chars < min_chars:
+        raise ValueError("invalid min/max document length")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_suffix(output_path.suffix + ".tmp")
-    temporary.write_text("\n\n".join(kept) + "\n", encoding="utf-8")
-    temporary.replace(output_path)
+    temporary_output = output_path.with_suffix(output_path.suffix + ".tmp")
+    temporary_output.unlink(missing_ok=True)
+    stats = {
+        "seen": 0, "kept": 0, "too_short": 0, "too_long": 0,
+        "pii_or_secret": 0, "unsafe_heuristic": 0, "exact_duplicate": 0,
+        "near_duplicate": 0, "unknown_language": 0,
+    }
+
+    with tempfile.TemporaryDirectory(prefix="kix-dedup-") as temp_dir:
+        database = Path(temp_dir) / "dedup.sqlite"
+        connection = sqlite3.connect(database)
+        connection.execute("PRAGMA journal_mode=OFF")
+        connection.execute("PRAGMA synchronous=OFF")
+        connection.execute("PRAGMA temp_store=FILE")
+        connection.execute("CREATE TABLE exact (digest TEXT PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE bands (slot INTEGER NOT NULL, band INTEGER NOT NULL, fingerprint BLOB NOT NULL)"
+        )
+        connection.execute("CREATE INDEX bands_lookup ON bands(slot, band)")
+        try:
+            with temporary_output.open("w", encoding="utf-8", newline="\n") as output:
+                for raw in source_documents(input_path, max_chars=max_chars):
+                    stats["seen"] += 1
+                    if raw is None:
+                        stats["too_long"] += 1
+                        continue
+                    text = clean_text(raw)
+                    if len(text) < min_chars:
+                        stats["too_short"] += 1
+                        continue
+                    if len(text) > max_chars:
+                        stats["too_long"] += 1
+                        continue
+                    if EMAIL.search(text) or PHONE.search(text) or CARD.search(text) or SECRET.search(text):
+                        stats["pii_or_secret"] += 1
+                        continue
+                    if any(pattern.search(text) for pattern in unsafe_patterns):
+                        stats["unsafe_heuristic"] += 1
+                        continue
+                    if language_hint(text) == "unknown":
+                        stats["unknown_language"] += 1
+                        continue
+
+                    digest = hashlib.sha256(text.casefold().encode("utf-8")).hexdigest()
+                    if connection.execute(
+                        "SELECT 1 FROM exact WHERE digest = ?", (digest,)
+                    ).fetchone():
+                        stats["exact_duplicate"] += 1
+                        continue
+
+                    fingerprint = simhash(text)
+                    fingerprint_bytes = fingerprint.to_bytes(8, "big")
+                    parts = [(fingerprint >> (16 * slot)) & 0xFFFF for slot in range(4)]
+                    if near_distance >= 0:
+                        candidates: set[int] = set()
+                        for slot, part in enumerate(parts):
+                            rows = connection.execute(
+                                "SELECT fingerprint FROM bands WHERE slot=? AND band=? LIMIT 1000",
+                                (slot, part),
+                            )
+                            candidates.update(int.from_bytes(row[0], "big") for row in rows)
+                        if any(hamming(fingerprint, old) <= near_distance for old in candidates):
+                            stats["near_duplicate"] += 1
+                            continue
+
+                    connection.execute("INSERT INTO exact(digest) VALUES (?)", (digest,))
+                    if near_distance >= 0:
+                        connection.executemany(
+                            "INSERT INTO bands(slot, band, fingerprint) VALUES (?, ?, ?)",
+                            [(slot, part, fingerprint_bytes) for slot, part in enumerate(parts)],
+                        )
+                    output.write(text + "\n\n")
+                    stats["kept"] += 1
+                    if stats["kept"] % 10000 == 0:
+                        connection.commit()
+                        print(f"Cleaned {stats['seen']:,} documents; kept {stats['kept']:,}")
+
+                connection.commit()
+            if not stats["kept"]:
+                raise ValueError("No documents survived cleaning; inspect input or lower --min-chars.")
+            temporary_output.replace(output_path)
+        except Exception:
+            temporary_output.unlink(missing_ok=True)
+            raise
+        finally:
+            connection.close()
+
     report = {
-        "format": "kix-clean-corpus-report-v1",
+        "format": "kix-clean-corpus-report-v2",
         "input": str(input_path),
         "output": str(output_path),
-        "output_sha256": hashlib.sha256(output_path.read_bytes()).hexdigest(),
+        "output_bytes": output_path.stat().st_size,
+        "output_sha256": sha256_file(output_path),
         "min_chars": min_chars, "max_chars": max_chars,
         "near_duplicate_hamming_threshold": near_distance,
+        "deduplication_storage": "temporary SQLite database on disk",
         "filter_note": "PII and unsafe-content filtering use transparent heuristics; manually audit samples.",
         **stats,
     }

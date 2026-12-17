@@ -2,7 +2,7 @@
 
 **Kix Chat** is an open-source, offline-first Android language-model project. Kix model weights are initialized from random values and trained by the project; no pretrained model is silently downloaded or bundled.
 
-> **Current status:** experimental language-model training and inference toolkit. The repository now includes licensed-data preparation gates, corpus cleaning/deduplication, resumable CUDA pretraining, assistant-only supervised instruction tuning, and a C++ generation runtime with per-request KV cache. Large datasets and GPU-produced checkpoints are not included.
+> **Current status:** experimental language-model training and inference toolkit. The repository includes a provenance-gated Arabic/English source pipeline, resumable CUDA pretraining, assistant-only supervised instruction tuning, and a C++ generation runtime with per-request KV cache. Large source dumps and GPU-produced checkpoints are downloaded or created outside Git and are not bundled.
 
 ## Project principles
 
@@ -13,98 +13,118 @@
 
 ## Repository layout
 
-- `android/` — Android application and JNI.
-- `engine/` — C++ KIXM reader, CPU Transformer and KV-cached generation.
-- `training/` — corpus importer/cleaner, PyTorch model, pretraining and instruction-tuning.
-- `tests/` — data, model, training and native tests.
-- `.github/workflows/` — CI and an opt-in self-hosted GPU training workflow.
+- android/ — Android application and JNI.
+- engine/ — C++ KIXM reader, CPU Transformer and KV-cached generation.
+- training/ — data acquisition/import, corpus cleaning, PyTorch model, pretraining and instruction-tuning.
+- tests/ — data, model, training and native tests.
+- .github/workflows/ — CI and an opt-in self-hosted GPU training workflow.
 
-## Prepare the Arabic/English data
+## Download a large Arabic/English source corpus
 
-The project does not silently download corpora. Start from sources that clearly permit the planned training use. Wikimedia Arabic/English dumps are a public starting point, but pages may contain third-party material and CC BY-SA attribution/share-alike requirements. The importer preserves page/revision attribution and does not mark rights as confirmed.
+The repository provides a resumable downloader for official Wikimedia Wikipedia dumps:
 
-1. Review the source terms and any exceptions.
-2. Place reviewed files in `training/data/sources/` and record path, source URL, license, language, SHA-256 and `rights_confirmed: true` in `training/data/dataset_manifest.json`.
-3. Build the provenance-checked corpus, then clean it:
+    python training/download_wikimedia.py --languages ar en
 
-```sh
-python training/prepare_corpus.py
-python training/clean_corpus.py --input training/data/curated_corpus.txt
-```
+It downloads current Arabic and English article XML dumps to
+training/data/downloads/, records SHA-256 and retrieval metadata, and keeps
+interrupted partial downloads resumable. The dump files are multi-gigabyte and
+intentionally excluded from Git.
 
-The cleaner normalizes Unicode and markup, screens common PII/secrets, applies conservative unsafe-topic heuristics, and removes exact/near duplicates. Read its JSON report and manually inspect samples: heuristic filters are not a safety classifier and cannot replace source-rights review.
+**Rights are not auto-approved.** Wikimedia articles can include third-party
+material and carry attribution/share-alike conditions. The downloader and XML
+importer mark rights as requiring review; review the current source terms and
+the actual snapshot before setting rights_confirmed=true in the manifest. See
+the Arabic/English data source guide.
 
-More details: [GPU and data preparation guide](training/GPU_TRAINING.md), [source notes](docs/AR_EN_DATA_SOURCES.md), and [dataset policy](training/DATASET_POLICY.md).
+After reviewing and importing the source dumps:
+
+    python training/prepare_corpus.py
+    python training/clean_corpus.py --input training/data/curated_corpus.txt
+
+The manifest verifies source hashes and optional page-attribution hashes.
+Corpus preparation streams 1 MiB chunks, and cleaning streams documents with
+on-disk SQLite deduplication.
 
 ## Pretrain from scratch on CUDA
 
-Install a CUDA-enabled PyTorch build that matches the GPU/driver. Then:
+Install a CUDA-enabled PyTorch build that matches the GPU/driver. Training reads
+the UTF-8 corpus through a memory map, so it does not make a full in-memory token
+copy.
 
-```sh
-python -m pip install -r training/requirements.txt
-python training/train.py --data training/data/clean_corpus.txt \
-  --device cuda --require-cuda --precision bf16 \
-  --steps 100000 --batch-size 16 --block-size 256 \
-  --gradient-accumulation 4 --checkpoint-interval 500 \
-  --output artifacts/kix-pretrain.pt
-```
+    python -m pip install -r training/requirements.txt
+    python training/train.py --data training/data/clean_corpus.txt \
+      --device cuda --require-cuda --precision bf16 --sdpa \
+      --gradient-checkpointing --steps 100000 --batch-size 8 \
+      --block-size 256 --gradient-accumulation 4 \
+      --checkpoint-interval 500 \
+      --metrics artifacts/kix-training-metrics.jsonl \
+      --output artifacts/kix-pretrain.pt
 
-The checkpoint stores model weights, optimizer state, update count, RNG state and best validation loss. Resume with:
+Each metrics record stores batch/train/validation loss, best validation loss,
+process peak RAM and CUDA memory measurements. The checkpoint is resumable and
+preserves optimizer, scaler and RNG states. See the GPU and data preparation
+guide.
 
-```sh
-python training/train.py --data training/data/clean_corpus.txt \
-  --resume artifacts/kix-pretrain.pt --device cuda --require-cuda \
-  --steps 200000 --output artifacts/kix-pretrain.pt
-```
-
-`--steps` is the total target optimizer step. A manual GitHub Actions workflow is also provided for a registered self-hosted runner labelled `gpu`. Normal GitHub-hosted runners are not used to claim GPU training.
+A manual GitHub Actions workflow is provided for a registered self-hosted runner
+labelled gpu. Standard GitHub-hosted runners are not used to claim GPU training.
 
 ## Instruction tuning
 
 Prepare reviewed JSONL conversations (one record per line):
 
-```json
-{"messages":[{"role":"user","content":"ما عاصمة الجزائر؟"},{"role":"assistant","content":"الجزائر العاصمة."}]}
-{"messages":[{"role":"user","content":"What is KIX?"},{"role":"assistant","content":"KIX is an experimental language-model project."}]}
-```
+    {"messages":[{"role":"user","content":"ما عاصمة الجزائر؟"},{"role":"assistant","content":"الجزائر العاصمة."}]}
+    {"messages":[{"role":"user","content":"What is KIX?"},{"role":"assistant","content":"KIX is an experimental language-model project."}]}
 
 Only assistant response tokens are supervised:
 
-```sh
-python training/instruction_tune.py --data training/data/instructions.jsonl \
-  --base-checkpoint artifacts/kix-pretrain.pt --device cuda --require-cuda \
-  --steps 5000 --output artifacts/kix-instruct.pt
-python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
-  --output artifacts/kix-instruct.kix
-```
+    python training/instruction_tune.py --data training/data/instructions.jsonl \
+      --base-checkpoint artifacts/kix-pretrain.pt --device cuda --require-cuda \
+      --steps 5000 --output artifacts/kix-instruct.pt
+    python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
+      --output artifacts/kix-instruct.kix
 
-Never train on private conversations or personal data without an appropriate legal basis and consent. Review training conversations for quality and safety.
+Never train on private conversations or personal data without an appropriate
+legal basis and consent. Review training conversations for quality and safety.
 
 ## Export and run on Android
 
-```sh
-python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
-  --output artifacts/kix-instruct.kix
-```
+    python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
+      --output artifacts/kix-instruct.kix
 
-Build the Android app from `android/` with JDK 17, Android SDK 35, NDK 27.2.12479018 and Gradle 8.9:
+Build the Android app from android/ with JDK 17, Android SDK 35, NDK
+27.2.12479018 and Gradle 8.9:
 
-```sh
-gradle --no-daemon :app:assembleDebug
-```
+    gradle --no-daemon :app:assembleDebug
 
-In Kix Chat, tap **Import KIX model** and select the exported `.kix` file. KIXM v1 FP32 and KIXQ v1 mixed FP32/INT8/INT4 files are supported. Rank-2 matrices are quantized; norm and bias vectors stay FP32. Quantized weights remain packed in native memory, while the current scalar reference matmul dequantizes during dot products. See [model formats](docs/MODEL_FORMAT.md).
+In Kix Chat, tap **Import KIX model** and select the exported .kix file. KIXM v1
+FP32 and KIXQ v1 mixed FP32/INT8/INT4 files are supported. Rank-2 matrices are
+quantized; norm and bias vectors stay FP32. Quantized weights remain packed in
+native memory, while the current scalar reference matmul dequantizes during dot
+products. See docs/MODEL_FORMAT.md.
 
 ## Native inference and KV cache
 
-KIXM v1 contains little-endian FP32 tensors with per-tensor FNV-1a checksums. The reader validates tensor names/shapes, sizes, checksums, finite values, quantization scales/ranges and trailing data. The exporter supports KIXQ INT8/INT4 files through `--quantization int8` or `--quantization int4`. Generation now keeps per-layer key/value states for the active request and appends one row for each generated byte. When the absolute-position context window slides, the cache is rebuilt to preserve the model's existing position semantics.
+KIXM v1 contains little-endian FP32 tensors with per-tensor FNV-1a checksums.
+The reader validates tensor names/shapes, sizes, checksums, finite values,
+quantization scales/ranges and trailing data. The exporter supports KIXQ INT8/INT4
+files through --quantization int8 or --quantization int4. Generation keeps
+per-layer key/value states for the active request and appends one row for each
+generated byte. When the absolute-position context window slides, the cache is
+rebuilt to preserve the model's existing position semantics.
 
-The runtime remains a portable scalar C++ CPU reference implementation. It does not yet contain optimized ARM SIMD/NEON kernels, thread-pool scheduling or quantized-weight kernels. The tokenizer is UTF-8 byte-level, so it uses many tokens for Arabic and other non-ASCII text. Model quality depends on scale, data quality, tokenizer efficiency and evaluation; the bootstrap corpus is only a software smoke test.
+The runtime remains a portable scalar C++ CPU reference implementation. It does
+not yet contain optimized ARM SIMD/NEON kernels, thread-pool scheduling or
+quantized-weight kernels. The tokenizer is UTF-8 byte-level, so it uses many
+tokens for Arabic and other non-ASCII text. Model quality depends on scale, data
+quality, tokenizer efficiency and evaluation; the bootstrap corpus is only a
+software smoke test.
 
 ## CI
 
-Pushes to `main` run C++ tests, Python data/model tests, PyTorch/C++ generation parity and an Android debug APK build. See [Actions](https://github.com/khalilxmodz-stack/Kix-Chat/actions).
+Pushes to main run C++ tests, Python data/model tests, PyTorch/C++ generation
+parity and an Android debug APK build. See Actions.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Dataset rights are separate from the repository software license.
+MIT. See LICENSE. Dataset rights are separate from the repository software
+license.
