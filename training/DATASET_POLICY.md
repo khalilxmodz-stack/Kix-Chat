@@ -19,6 +19,14 @@ Current allowlist: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, and Public-Domain. This is 
 conservative project policy, not legal advice. Share-alike, attribution, database,
 privacy, and jurisdictional conditions must still be reviewed for each source.
 
+## Wikimedia XML dumps
+
+See [Arabic/English source-data track](../docs/AR_EN_DATA_SOURCES.md). The streaming
+importer writes extracted wikitext plus a per-page revision/URL attribution file.
+Its import report sets `rights_confirmed=false`; a maintainer must review the
+current Wikimedia terms, exceptions, attribution, and share-alike obligations
+before manually confirming the resulting source record.
+
 ## Prepare the corpus
 
 Place source files in `training/data/sources/`, add their manifest records, then run:

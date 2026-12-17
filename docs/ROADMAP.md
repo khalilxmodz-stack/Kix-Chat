@@ -25,6 +25,7 @@ Status labels describe repository implementation, not model capability.
 - [x] Local dataset manifest schema and SHA-256 verification.
 - [x] License allowlist and explicit rights-confirmation checks.
 - [x] Corpus preparation report with source provenance.
+- [x] Streaming Wikimedia XML importer with page/revision attribution output.
 - [ ] Add large, independently reviewed Arabic datasets.
 - [ ] Add large, independently reviewed English datasets.
 - [ ] Deduplicate, normalize, and filter low-quality or sensitive data.

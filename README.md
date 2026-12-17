@@ -2,7 +2,7 @@
 
 **Kix Chat** is an open-source, offline-first Android language-model project. The goal is to train Kix weights from random initialization and run them locally on Android, with no cloud inference and no Internet permission in the app.
 
-> **Current status:** experimental inference foundation. The Android app can import a KIXM v1 model file and invoke the C++ CPU Transformer runtime. The included bootstrap corpus is tiny and is only useful for testing code; it does not produce a capable assistant. Large licensed Arabic/English datasets have not yet been supplied or trained.
+> **Current status:** experimental inference foundation. The Android app can import a KIXM v1 model file and invoke the C++ CPU Transformer runtime. The included bootstrap corpus is tiny and is only useful for testing code; it does not produce a capable assistant. Large licensed Arabic/English datasets have not yet been downloaded or trained.
 
 ## Project principles
 
@@ -45,7 +45,9 @@ The trainer starts from random weights and performs next-byte prediction. The bo
 
 ## Prepare a provenance-tracked Arabic/English corpus
 
-Place text files that you have rights to use under `training/data/sources/`, then add records to `training/data/dataset_manifest.json`. Each source requires provenance, language, an accepted license identifier, SHA-256, and explicit rights confirmation.
+For a large public starting point, see [Arabic/English data sources](docs/AR_EN_DATA_SOURCES.md), which documents Wikimedia's Arabic and English Wikipedia dumps and a streaming XML importer. The importer preserves page/revision attribution metadata and deliberately does not mark rights as confirmed.
+
+For additional local sources, place text files that you have rights to use under `training/data/sources/`, then add records to `training/data/dataset_manifest.json`. Each source requires provenance, language, an accepted license identifier, SHA-256, and explicit rights confirmation.
 
 Currently reviewed allowlist: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, and Public-Domain. Review the terms for each actual source, including attribution/share-alike and privacy obligations. No dataset is preloaded by this project.
 
