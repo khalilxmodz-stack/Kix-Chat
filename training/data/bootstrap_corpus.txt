@@ -1,0 +1,37 @@
+Kix Chat is an experiment in building a language model from the beginning.
+A language model learns patterns in text by predicting the next token.
+The first Kix model uses UTF-8 bytes as tokens. Each byte has an ID from zero to two hundred fifty five.
+This tokenizer is simple, reversible, and easy to implement in C++ and Python.
+Later versions may learn a compact subword vocabulary to use context more efficiently.
+
+A good assistant should explain its limits, ask useful questions, and give clear answers.
+A local assistant should run on the user's device without sending private messages to a remote server.
+The Kix project is designed around local execution, open source code, and reproducible experiments.
+Training data must be collected responsibly and must have licenses that allow the intended use.
+A small demonstration corpus is useful for tests, but it cannot teach a model broad knowledge.
+
+مرحباً بك في مشروع كيكس شات.
+هذا المشروع يهدف إلى بناء نموذج لغوي من الصفر وتشغيله محلياً على هاتف أندرويد.
+يتعلم النموذج توقع الرمز التالي اعتماداً على الرموز التي قرأها سابقاً.
+في النسخة الأولى نستخدم بايتات UTF-8 حتى تتطابق أداة الترميز في بايثون مع أداة الترميز في لغة سي بلس بلس.
+هذا الاختيار بسيط ويدعم النص العربي والإنجليزي، لكنه يحتاج إلى عدد أكبر من الرموز.
+سنضيف لاحقاً أدوات أفضل لتقسيم الكلمات وتقليل حجم السياق.
+
+الخصوصية مهمة. يجب أن تبقى المحادثات على الهاتف.
+لا يحتاج التطبيق إلى اتصال بالإنترنت حتى يعرض واجهته أو يستخدم المحرك المحلي.
+لا يجوز للتطبيق أن يدّعي أنه يفكر أو يجيب بواسطة نموذج لم يتم تثبيته.
+يجب أن تكون ملفات النموذج واضحة الإصدار ويمكن التحقق من سلامتها قبل التحميل.
+كما يجب أن نختبر استهلاك الذاكرة والسرعة على أجهزة أندرويد حقيقية.
+
+A transformer contains attention layers and feed-forward layers.
+Causal attention allows each position to use earlier positions but not future positions.
+The training objective compares predicted next-token probabilities with the true next token.
+Backpropagation computes gradients, and the optimizer updates model parameters.
+A checkpoint stores the model configuration and its learned parameters.
+The first checkpoint is only a research artifact and is not yet a chat assistant.
+
+Kix Chat supports experiments in Arabic and English.
+The model must learn from varied, clean, and appropriately licensed examples.
+A larger model is not automatically a better model.
+Evaluation should include held-out text, instruction following tests, safety checks, and measurements on the target phone.
+The goal is to improve quality without hiding limitations or compromising local privacy.

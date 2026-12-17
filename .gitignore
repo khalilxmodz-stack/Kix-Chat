@@ -1,0 +1,17 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+.externalNativeBuild/
+.cxx/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+artifacts/
+checkpoints/
+*.pt
+*.pth
+*.onnx
+.DS_Store
