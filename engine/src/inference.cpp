@@ -439,7 +439,7 @@ std::vector<float> InferenceEngine::forward_last(
     for (std::size_t token = 0; token < config_.vocab_size; ++token) {
         float sum = 0.0f;
         for (std::size_t d = 0; d < width; ++d) {
-            sum += token_embedding[token * width + d] * x[last + d];
+            sum += token_embedding.value_at(token * width + d) * x[last + d];
         }
         logits[token] = sum;
     }
@@ -464,12 +464,12 @@ std::vector<float> InferenceEngine::forward_cached(
         throw std::runtime_error("KV cache layer count mismatch");
     }
 
-    const auto& token_embedding = tensor("token_embedding.weight").values;
-    const auto& position_embedding = tensor("position_embedding.weight").values;
+    const auto& token_embedding = tensor("token_embedding.weight");
+    const auto& position_embedding = tensor("position_embedding.weight");
     std::vector<float> x(width);
     const auto token = static_cast<std::size_t>(token_id);
     for (std::size_t d = 0; d < width; ++d) {
-        x[d] = token_embedding[token * width + d] +
+        x[d] = token_embedding.value_at(token * width + d) +
                position_embedding.value_at(position * width + d);
     }
 
