@@ -1,83 +1,110 @@
 # Kix Chat
 
-**Kix Chat** is an open-source, offline-first Android language-model project. The goal is to train Kix weights from random initialization and run them locally on Android, with no cloud inference and no Internet permission in the app.
+**Kix Chat** is an open-source, offline-first Android language-model project. Kix model weights are initialized from random values and trained by the project; no pretrained model is silently downloaded or bundled.
 
-> **Current status:** experimental inference foundation. The Android app can import a KIXM v1 model file and invoke the C++ CPU Transformer runtime. The included bootstrap corpus is tiny and is only useful for testing code; it does not produce a capable assistant. Large licensed Arabic/English datasets have not yet been downloaded or trained.
+> **Current status:** experimental language-model training and inference toolkit. The repository now includes licensed-data preparation gates, corpus cleaning/deduplication, resumable CUDA pretraining, assistant-only supervised instruction tuning, and a C++ generation runtime with per-request KV cache. Large datasets and GPU-produced checkpoints are not included.
 
 ## Project principles
 
-- Train Kix model weights from random initialization; do not bundle or silently download a pretrained model.
-- Keep inference on-device. The Android app does not request the Internet permission.
-- Keep the model, tokenizer, training code, and Android client openly inspectable.
-- Make limitations visible: model capability depends on the quality, scale, and rights of the training data.
+- Train Kix from random initialization; only use training sources whose rights have been reviewed for the intended use.
+- Keep inference on-device. The Android app has no Internet permission.
+- Keep provenance, attribution, license and dataset checksums with source material.
+- Make limitations visible: scripts do not make an unreviewed dataset licensed or guarantee semantic safety.
 
 ## Repository layout
 
-- `android/` — Android application (Kotlin) and JNI integration.
-- `engine/` — C++ tokenizer, KIXM model reader, FP32 Transformer CPU inference.
-- `training/` — PyTorch reference model, training loop, exporter, and licensed-data preparation.
-- `tests/` — model-format, data-pipeline, and training tests.
-- `.github/workflows/ci.yml` — native, Python, parity, and Android build checks.
+- `android/` — Android application and JNI.
+- `engine/` — C++ KIXM reader, CPU Transformer and KV-cached generation.
+- `training/` — corpus importer/cleaner, PyTorch model, pretraining and instruction-tuning.
+- `tests/` — data, model, training and native tests.
+- `.github/workflows/` — CI and an opt-in self-hosted GPU training workflow.
 
-## Build the Android app
+## Prepare the Arabic/English data
 
-Open the `android/` directory in Android Studio with JDK 17 and Android SDK 35 installed. The project uses Android Gradle Plugin 8.7.3, Kotlin 2.0.21, CMake 3.22.1, and NDK 27.2.12479018.
+The project does not silently download corpora. Start from sources that clearly permit the planned training use. Wikimedia Arabic/English dumps are a public starting point, but pages may contain third-party material and CC BY-SA attribution/share-alike requirements. The importer preserves page/revision attribution and does not mark rights as confirmed.
 
-From inside the `android/` directory, with Gradle 8.9 installed:
+1. Review the source terms and any exceptions.
+2. Place reviewed files in `training/data/sources/` and record path, source URL, license, language, SHA-256 and `rights_confirmed: true` in `training/data/dataset_manifest.json`.
+3. Build the provenance-checked corpus, then clean it:
+
+```sh
+python training/prepare_corpus.py
+python training/clean_corpus.py --input training/data/curated_corpus.txt
+```
+
+The cleaner normalizes Unicode and markup, screens common PII/secrets, applies conservative unsafe-topic heuristics, and removes exact/near duplicates. Read its JSON report and manually inspect samples: heuristic filters are not a safety classifier and cannot replace source-rights review.
+
+More details: [GPU and data preparation guide](training/GPU_TRAINING.md), [source notes](docs/AR_EN_DATA_SOURCES.md), and [dataset policy](training/DATASET_POLICY.md).
+
+## Pretrain from scratch on CUDA
+
+Install a CUDA-enabled PyTorch build that matches the GPU/driver. Then:
+
+```sh
+python -m pip install -r training/requirements.txt
+python training/train.py --data training/data/clean_corpus.txt \
+  --device cuda --require-cuda --precision bf16 \
+  --steps 100000 --batch-size 16 --block-size 256 \
+  --gradient-accumulation 4 --checkpoint-interval 500 \
+  --output artifacts/kix-pretrain.pt
+```
+
+The checkpoint stores model weights, optimizer state, update count, RNG state and best validation loss. Resume with:
+
+```sh
+python training/train.py --data training/data/clean_corpus.txt \
+  --resume artifacts/kix-pretrain.pt --device cuda --require-cuda \
+  --steps 200000 --output artifacts/kix-pretrain.pt
+```
+
+`--steps` is the total target optimizer step. A manual GitHub Actions workflow is also provided for a registered self-hosted runner labelled `gpu`. Normal GitHub-hosted runners are not used to claim GPU training.
+
+## Instruction tuning
+
+Prepare reviewed JSONL conversations (one record per line):
+
+```json
+{"messages":[{"role":"user","content":"ما عاصمة الجزائر؟"},{"role":"assistant","content":"الجزائر العاصمة."}]}
+{"messages":[{"role":"user","content":"What is KIX?"},{"role":"assistant","content":"KIX is an experimental language-model project."}]}
+```
+
+Only assistant response tokens are supervised:
+
+```sh
+python training/instruction_tune.py --data training/data/instructions.jsonl \
+  --base-checkpoint artifacts/kix-pretrain.pt --device cuda --require-cuda \
+  --steps 5000 --output artifacts/kix-instruct.pt
+python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
+  --output artifacts/kix-instruct.kix
+```
+
+Never train on private conversations or personal data without an appropriate legal basis and consent. Review training conversations for quality and safety.
+
+## Export and run on Android
+
+```sh
+python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
+  --output artifacts/kix-instruct.kix
+```
+
+Build the Android app from `android/` with JDK 17, Android SDK 35, NDK 27.2.12479018 and Gradle 8.9:
 
 ```sh
 gradle --no-daemon :app:assembleDebug
 ```
 
-The APK is created at `android/app/build/outputs/apk/debug/app-debug.apk`. The app supports ARMv7 and ARM64.
+In Kix Chat, tap **Import KIX model** and select the exported `.kix` file. The present mobile model format is KIXM v1 FP32. INT8/INT4 mobile weight storage and kernels are still a separate optimization milestone; do not assume compressed quantized weights are loadable by this APK yet.
 
-## Train and export a Kix model
+## Native inference and KV cache
 
-Use Python 3.10+ with PyTorch and NumPy:
+KIXM v1 contains little-endian FP32 tensors with per-tensor FNV-1a checksums. The reader validates tensor names/shapes, sizes, checksums, finite values and trailing data. Generation now keeps per-layer key/value states for the active request and appends one row for each generated byte. When the absolute-position context window slides, the cache is rebuilt to preserve the model's existing position semantics.
 
-```sh
-python -m pip install -r training/requirements.txt
-python training/train.py --data training/data/bootstrap_corpus.txt --steps 200 --output artifacts/kix-0.1.pt
-python training/export_model.py --checkpoint artifacts/kix-0.1.pt --output artifacts/kix-0.1.kix
-```
+The runtime remains a portable scalar C++ CPU reference implementation. It does not yet contain optimized ARM SIMD/NEON kernels, thread-pool scheduling or quantized-weight kernels. The tokenizer is UTF-8 byte-level, so it uses many tokens for Arabic and other non-ASCII text. Model quality depends on scale, data quality, tokenizer efficiency and evaluation; the bootstrap corpus is only a software smoke test.
 
-The trainer starts from random weights and performs next-byte prediction. The bootstrap corpus is deliberately tiny and is **not** enough to create a useful language assistant.
+## CI
 
-## Prepare a provenance-tracked Arabic/English corpus
-
-For a large public starting point, see [Arabic/English data sources](docs/AR_EN_DATA_SOURCES.md), which documents Wikimedia's Arabic and English Wikipedia dumps and a streaming XML importer. The importer preserves page/revision attribution metadata and deliberately does not mark rights as confirmed.
-
-For additional local sources, place text files that you have rights to use under `training/data/sources/`, then add records to `training/data/dataset_manifest.json`. Each source requires provenance, language, an accepted license identifier, SHA-256, and explicit rights confirmation.
-
-Currently reviewed allowlist: CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, and Public-Domain. Review the terms for each actual source, including attribution/share-alike and privacy obligations. No dataset is preloaded by this project.
-
-```sh
-python training/prepare_corpus.py
-python training/train.py --data training/data/curated_corpus.txt --steps 10000 --output artifacts/kix-large.pt
-python training/export_model.py --checkpoint artifacts/kix-large.pt --output artifacts/kix-large.kix
-```
-
-Use substantial clean datasets, suitable compute, validation splits, and a documented data report before treating a checkpoint as anything other than an experiment. The trainer currently uses a small byte-level Transformer; production training needs scaling, instruction tuning, evaluation, and mobile optimization.
-
-## Install a model in Android
-
-1. Build and install the APK.
-2. Export a `.kix` file using `training/export_model.py`.
-3. In Kix Chat, tap **Import KIX model** and select the file.
-4. After the native loader validates the model, send a prompt to run local greedy generation.
-
-The app copies the selected file into its private storage. It does not fetch models from a server.
-
-## Native inference implementation
-
-KIXM v1 stores little-endian FP32 tensors, dimensions, and per-tensor FNV-1a checksums. The native loader checks architecture names/shapes, finite values, payload lengths, file bounds, and trailing data. See [KIXM v1 format](docs/MODEL_FORMAT.md).
-
-The current CPU runtime prioritizes reference correctness. It recomputes the context for each next token and is not yet optimized for production speed or memory. Generation is greedy and byte-level; an un-instruction-tuned model may produce weak or malformed text.
-
-## Privacy and safety
-
-The Android manifest intentionally declares no Internet permission. Model selection uses Android's system document picker; model data is copied to app-private storage. Training scripts read local files only.
+Pushes to `main` run C++ tests, Python data/model tests, PyTorch/C++ generation parity and an Android debug APK build. See [Actions](https://github.com/khalilxmodz-stack/Kix-Chat/actions).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Dataset rights are separate from the repository software license.

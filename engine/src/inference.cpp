@@ -409,6 +409,130 @@ std::vector<float> InferenceEngine::forward_last(
     return logits;
 }
 
+
+std::vector<float> InferenceEngine::forward_cached(
+    std::int32_t token_id,
+    std::size_t position,
+    std::vector<LayerKVCache>& cache) const {
+    if (position >= config_.block_size) {
+        throw std::runtime_error("KV cache position exceeds model context");
+    }
+    if (token_id < 0 || static_cast<std::uint32_t>(token_id) >= config_.vocab_size) {
+        throw std::runtime_error("Invalid token ID");
+    }
+    const auto width = static_cast<std::size_t>(config_.n_embd);
+    const auto heads = static_cast<std::size_t>(config_.n_head);
+    const auto head_dim = width / heads;
+    if (cache.size() != config_.n_layer) {
+        throw std::runtime_error("KV cache layer count mismatch");
+    }
+
+    const auto& token_embedding = tensor("token_embedding.weight").values;
+    const auto& position_embedding = tensor("position_embedding.weight").values;
+    std::vector<float> x(width);
+    const auto token = static_cast<std::size_t>(token_id);
+    for (std::size_t d = 0; d < width; ++d) {
+        x[d] = token_embedding[token * width + d] +
+               position_embedding[position * width + d];
+    }
+
+    for (std::uint32_t layer = 0; layer < config_.n_layer; ++layer) {
+        const auto prefix = "blocks." + std::to_string(layer) + ".";
+        auto normalized = x;
+        layer_norm(normalized, 1, width,
+                   tensor(prefix + "ln_attention.weight").values,
+                   tensor(prefix + "ln_attention.bias").values);
+        const auto qkv = linear(
+            normalized, 1, width, 3U * width,
+            tensor(prefix + "attention.qkv.weight").values,
+            tensor(prefix + "attention.qkv.bias").values);
+
+        auto& layer_cache = cache[layer];
+        const auto cache_size = static_cast<std::size_t>(config_.block_size) * width;
+        if (layer_cache.keys.empty()) {
+            layer_cache.keys.assign(cache_size, 0.0f);
+            layer_cache.values.assign(cache_size, 0.0f);
+        }
+        if (layer_cache.keys.size() != cache_size ||
+            layer_cache.values.size() != cache_size) {
+            throw std::runtime_error("KV cache has an invalid allocation size");
+        }
+        for (std::size_t d = 0; d < width; ++d) {
+            layer_cache.keys[position * width + d] = qkv[width + d];
+            layer_cache.values[position * width + d] = qkv[2U * width + d];
+        }
+
+        std::vector<float> attended(width, 0.0f);
+        for (std::size_t h = 0; h < heads; ++h) {
+            const auto base = h * head_dim;
+            std::vector<float> scores(position + 1);
+            float max_score = -std::numeric_limits<float>::infinity();
+            for (std::size_t source = 0; source <= position; ++source) {
+                float score = 0.0f;
+                for (std::size_t d = 0; d < head_dim; ++d) {
+                    score += qkv[base + d] *
+                             layer_cache.keys[source * width + base + d];
+                }
+                score /= std::sqrt(static_cast<float>(head_dim));
+                scores[source] = score;
+                max_score = std::max(max_score, score);
+            }
+            float denominator = 0.0f;
+            for (auto& score : scores) {
+                score = std::exp(score - max_score);
+                denominator += score;
+            }
+            if (denominator <= 0.0f || !std::isfinite(denominator)) {
+                throw std::runtime_error("KV attention normalization failed");
+            }
+            for (std::size_t source = 0; source <= position; ++source) {
+                const float probability = scores[source] / denominator;
+                for (std::size_t d = 0; d < head_dim; ++d) {
+                    attended[base + d] += probability *
+                        layer_cache.values[source * width + base + d];
+                }
+            }
+        }
+
+        auto projected = linear(
+            attended, 1, width, width,
+            tensor(prefix + "attention.projection.weight").values,
+            tensor(prefix + "attention.projection.bias").values);
+        for (std::size_t d = 0; d < width; ++d) x[d] += projected[d];
+
+        normalized = x;
+        layer_norm(normalized, 1, width,
+                   tensor(prefix + "ln_feed_forward.weight").values,
+                   tensor(prefix + "ln_feed_forward.bias").values);
+        const auto ff_width = 4U * width;
+        auto hidden = linear(
+            normalized, 1, width, ff_width,
+            tensor(prefix + "feed_forward.network.0.weight").values,
+            tensor(prefix + "feed_forward.network.0.bias").values);
+        for (auto& value : hidden) {
+            value = 0.5f * value * (1.0f + std::erf(value * kInvSqrt2));
+        }
+        const auto feed_forward = linear(
+            hidden, 1, ff_width, width,
+            tensor(prefix + "feed_forward.network.2.weight").values,
+            tensor(prefix + "feed_forward.network.2.bias").values);
+        for (std::size_t d = 0; d < width; ++d) x[d] += feed_forward[d];
+    }
+
+    layer_norm(x, 1, width,
+               tensor("final_norm.weight").values,
+               tensor("final_norm.bias").values);
+    std::vector<float> logits(config_.vocab_size, 0.0f);
+    for (std::size_t output = 0; output < config_.vocab_size; ++output) {
+        float sum = 0.0f;
+        for (std::size_t d = 0; d < width; ++d) {
+            sum += token_embedding[output * width + d] * x[d];
+        }
+        logits[output] = sum;
+    }
+    return logits;
+}
+
 std::string InferenceEngine::generate(
     const std::string& prompt,
     std::uint32_t max_new_tokens) {
@@ -424,13 +548,29 @@ std::string InferenceEngine::generate(
 
     std::vector<std::int32_t> generated;
     generated.reserve(max_new_tokens);
+    std::vector<LayerKVCache> cache(config_.n_layer);
+    std::size_t cached_tokens = 0;
+
     for (std::uint32_t step = 0; step < max_new_tokens; ++step) {
-        const auto logits = forward_last(tokens);
+        std::vector<float> logits;
+        // Prefill the prompt once; subsequent tokens only append one K/V row
+        // per layer instead of recomputing the entire context.
+        while (cached_tokens < tokens.size()) {
+            logits = forward_cached(tokens[cached_tokens], cached_tokens, cache);
+            ++cached_tokens;
+        }
         const auto next = static_cast<std::int32_t>(
             std::distance(logits.begin(), std::max_element(logits.begin(), logits.end())));
         generated.push_back(next);
         tokens.push_back(next);
-        if (tokens.size() > config_.block_size) tokens.erase(tokens.begin());
+
+        if (tokens.size() > config_.block_size) {
+            // The model uses learned absolute positions. When the context slides,
+            // rebuild the cache with positions [0, block_size) for exact semantics.
+            tokens.erase(tokens.begin());
+            cache.assign(config_.n_layer, LayerKVCache{});
+            cached_tokens = 0;
+        }
     }
     return tokenizer.decode(generated);
 }
