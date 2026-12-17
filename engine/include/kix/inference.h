@@ -30,6 +30,28 @@ private:
     struct Tensor {
         std::vector<std::uint32_t> shape;
         std::vector<float> values;
+        std::vector<unsigned char> quantized;
+        std::uint32_t dtype = 1;
+        float scale = 1.0f;
+
+        float value_at(std::size_t index) const {
+            if (dtype == 1) return values.at(index);
+            if (dtype == 2) {
+                const unsigned int raw = quantized.at(index);
+                const int signed_value = raw >= 128U ? static_cast<int>(raw) - 256
+                                                     : static_cast<int>(raw);
+                return static_cast<float>(signed_value) * scale;
+            }
+            if (dtype == 3) {
+                const unsigned int packed = quantized.at(index / 2);
+                const unsigned int nibble = (index % 2 == 0)
+                    ? (packed & 0x0FU) : ((packed >> 4U) & 0x0FU);
+                const int signed_value = nibble >= 8U
+                    ? static_cast<int>(nibble) - 16 : static_cast<int>(nibble);
+                return static_cast<float>(signed_value) * scale;
+            }
+            throw std::runtime_error("Unsupported tensor storage type");
+        }
     };
     struct LayerKVCache {
         std::vector<float> keys;

@@ -8,13 +8,14 @@ from pathlib import Path
 import torch
 
 from kix_model import KixLanguageModel, ModelConfig
-from model_format import validate_kix_model, write_kix_model
+from model_format import (validate_kix_model, write_kix_model, write_kix_quantized_model)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--quantization", choices=("fp32", "int8", "int4"), default="fp32")
     args = parser.parse_args()
 
     if not args.checkpoint.is_file():
@@ -28,7 +29,12 @@ def main() -> None:
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     model.eval()
 
-    result = write_kix_model(model, args.output)
+    if args.quantization == "fp32":
+        result = write_kix_model(model, args.output)
+    elif args.quantization == "int8":
+        result = write_kix_quantized_model(model, args.output, bits=8)
+    else:
+        result = write_kix_quantized_model(model, args.output, bits=4)
     validation = validate_kix_model(args.output)
     print(f"Exported {result['format']} to {result['path']}")
     print(f"Size: {result['bytes']:,} bytes | tensors: {validation['tensor_count']}")

@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 
 from training.kix_model import KixLanguageModel, ModelConfig
-from training.model_format import validate_kix_model, write_kix_model
+from training.model_format import (validate_kix_model, write_kix_model, write_kix_quantized_model)
 
 
 class KixModelFormatTests(unittest.TestCase):

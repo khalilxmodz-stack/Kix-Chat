@@ -132,21 +132,23 @@ void layer_norm(
     }
 }
 
+template <typename WeightStorage>
 std::vector<float> linear(
     const std::vector<float>& input,
     std::size_t rows,
     std::size_t in_features,
     std::size_t out_features,
-    const std::vector<float>& weights,
+    const WeightStorage& weights,
     const std::vector<float>& bias) {
     std::vector<float> output(rows * out_features, 0.0f);
     for (std::size_t row = 0; row < rows; ++row) {
         const float* x = input.data() + row * in_features;
         float* y = output.data() + row * out_features;
         for (std::size_t out = 0; out < out_features; ++out) {
-            const float* w = weights.data() + out * in_features;
             float sum = bias.empty() ? 0.0f : bias[out];
-            for (std::size_t in = 0; in < in_features; ++in) sum += w[in] * x[in];
+            for (std::size_t in = 0; in < in_features; ++in) {
+                sum += weights.value_at(out * in_features + in) * x[in];
+            }
             y[out] = sum;
         }
     }
@@ -182,9 +184,10 @@ bool InferenceEngine::load_model(const std::string& path, std::string* error) {
 
         char magic[4]{};
         if (!in.read(magic, 4) || magic[0] != 'K' || magic[1] != 'I' ||
-            magic[2] != 'X' || magic[3] != 'M') {
+            magic[2] != 'X' || (magic[3] != 'M' && magic[3] != 'Q')) {
             return fail("Invalid KIX model signature");
         }
+        const bool quantized_format = magic[3] == 'Q';
 
         std::uint32_t version = 0, endian = 0, tensor_count = 0;
         if (!read_u32(in, version) || !read_u32(in, endian) ||
@@ -236,10 +239,26 @@ bool InferenceEngine::load_model(const std::string& path, std::string* error) {
                 return fail("Truncated tensor descriptor");
             }
             const auto count = element_count(tensor_value.shape);
+            tensor_value.dtype = dtype;
+            if (dtype == 2 || dtype == 3) {
+                if (!quantized_format || tensor_value.shape.size() != 2) {
+                    return fail("Quantized tensor type is not valid for this model");
+                }
+                std::uint32_t scale_bits = 0;
+                if (!read_u32(in, scale_bits)) return fail("Truncated quantization scale");
+                std::memcpy(&tensor_value.scale, &scale_bits, sizeof(float));
+                if (!std::isfinite(tensor_value.scale) || tensor_value.scale <= 0.0f) {
+                    return fail("Invalid quantization scale");
+                }
+            } else if (dtype != 1) {
+                return fail("Tensor data type is unsupported");
+            }
+            const std::uint64_t expected_bytes = dtype == 1 ? count * sizeof(float) :
+                (dtype == 2 ? count : ((count + 1U) / 2U));
             const auto position = in.tellg();
             if (position < 0) return fail("Invalid tensor stream position");
             const auto offset = static_cast<std::uint64_t>(position);
-            if (dtype != 1 || byte_count != count * sizeof(float) ||
+            if ((dtype != 1 && !quantized_format) || byte_count != expected_bytes ||
                 byte_count > kMaxFileBytes || offset > file_size ||
                 byte_count > file_size - offset) {
                 return fail("Tensor data size or type is invalid");
@@ -259,18 +278,36 @@ bool InferenceEngine::load_model(const std::string& path, std::string* error) {
                 return fail("Tensor checksum mismatch: " + name);
             }
 
-            tensor_value.values.resize(static_cast<std::size_t>(count));
-            for (std::size_t i = 0; i < tensor_value.values.size(); ++i) {
-                const std::uint32_t bits =
-                    static_cast<std::uint32_t>(raw[i * 4]) |
-                    (static_cast<std::uint32_t>(raw[i * 4 + 1]) << 8U) |
-                    (static_cast<std::uint32_t>(raw[i * 4 + 2]) << 16U) |
-                    (static_cast<std::uint32_t>(raw[i * 4 + 3]) << 24U);
-                float value = 0.0f;
-                static_assert(sizeof(float) == sizeof(std::uint32_t), "32-bit float required");
-                std::memcpy(&value, &bits, sizeof(value));
-                if (!std::isfinite(value)) return fail("Non-finite model weight: " + name);
-                tensor_value.values[i] = value;
+            if (dtype == 1) {
+                tensor_value.values.resize(static_cast<std::size_t>(count));
+                for (std::size_t i = 0; i < tensor_value.values.size(); ++i) {
+                    const std::uint32_t bits =
+                        static_cast<std::uint32_t>(raw[i * 4]) |
+                        (static_cast<std::uint32_t>(raw[i * 4 + 1]) << 8U) |
+                        (static_cast<std::uint32_t>(raw[i * 4 + 2]) << 16U) |
+                        (static_cast<std::uint32_t>(raw[i * 4 + 3]) << 24U);
+                    float value = 0.0f;
+                    static_assert(sizeof(float) == sizeof(std::uint32_t), "32-bit float required");
+                    std::memcpy(&value, &bits, sizeof(value));
+                    if (!std::isfinite(value)) return fail("Non-finite model weight: " + name);
+                    tensor_value.values[i] = value;
+                }
+            } else {
+                if (dtype == 2) {
+                    for (const auto value : raw) {
+                        if (value == 128U) return fail("Invalid INT8 value: " + name);
+                    }
+                } else if (dtype == 3) {
+                    if ((count % 2U) != 0U && (raw.back() & 0xF0U) != 0U) {
+                        return fail("Invalid INT4 padding nibble: " + name);
+                    }
+                    for (const auto value : raw) {
+                        if ((value & 0x0FU) == 8U || (value >> 4U) == 8U) {
+                            return fail("Invalid INT4 value: " + name);
+                        }
+                    }
+                }
+                tensor_value.quantized = std::move(raw);
             }
             loaded.emplace(std::move(name), std::move(tensor_value));
         }
@@ -310,15 +347,15 @@ std::vector<float> InferenceEngine::forward_last(
         throw std::runtime_error("Input context exceeds model limits");
     }
 
-    const auto& token_embedding = tensor("token_embedding.weight").values;
-    const auto& position_embedding = tensor("position_embedding.weight").values;
+    const auto& token_embedding = tensor("token_embedding.weight");
+    const auto& position_embedding = tensor("position_embedding.weight");
     std::vector<float> x(sequence * width);
     for (std::size_t t = 0; t < sequence; ++t) {
         const auto token = static_cast<std::size_t>(token_ids[t]);
         if (token >= config_.vocab_size) throw std::runtime_error("Invalid token ID");
         for (std::size_t d = 0; d < width; ++d) {
-            x[t * width + d] = token_embedding[token * width + d] +
-                               position_embedding[t * width + d];
+            x[t * width + d] = token_embedding.value_at(token * width + d) +
+                               position_embedding.value_at(t * width + d);
         }
     }
 
@@ -329,7 +366,7 @@ std::vector<float> InferenceEngine::forward_last(
                    tensor(prefix + "ln_attention.weight").values,
                    tensor(prefix + "ln_attention.bias").values);
         auto qkv = linear(normalized, sequence, width, 3U * width,
-                          tensor(prefix + "attention.qkv.weight").values,
+                          tensor(prefix + "attention.qkv.weight"),
                           tensor(prefix + "attention.qkv.bias").values);
 
         std::vector<float> attended(sequence * width, 0.0f);
@@ -369,7 +406,7 @@ std::vector<float> InferenceEngine::forward_last(
         }
 
         auto projected = linear(attended, sequence, width, width,
-                                tensor(prefix + "attention.projection.weight").values,
+                                tensor(prefix + "attention.projection.weight"),
                                 tensor(prefix + "attention.projection.bias").values);
         for (std::size_t i = 0; i < x.size(); ++i) x[i] += projected[i];
 
@@ -380,14 +417,14 @@ std::vector<float> InferenceEngine::forward_last(
         const auto ff_width = 4U * width;
         auto hidden = linear(
             normalized, sequence, width, ff_width,
-            tensor(prefix + "feed_forward.network.0.weight").values,
+            tensor(prefix + "feed_forward.network.0.weight"),
             tensor(prefix + "feed_forward.network.0.bias").values);
         for (auto& value : hidden) {
             value = 0.5f * value * (1.0f + std::erf(value * kInvSqrt2));
         }
         auto feed_forward = linear(
             hidden, sequence, ff_width, width,
-            tensor(prefix + "feed_forward.network.2.weight").values,
+            tensor(prefix + "feed_forward.network.2.weight"),
             tensor(prefix + "feed_forward.network.2.bias").values);
         for (std::size_t i = 0; i < x.size(); ++i) x[i] += feed_forward[i];
     }
@@ -433,7 +470,7 @@ std::vector<float> InferenceEngine::forward_cached(
     const auto token = static_cast<std::size_t>(token_id);
     for (std::size_t d = 0; d < width; ++d) {
         x[d] = token_embedding[token * width + d] +
-               position_embedding[position * width + d];
+               position_embedding.value_at(position * width + d);
     }
 
     for (std::uint32_t layer = 0; layer < config_.n_layer; ++layer) {
@@ -444,7 +481,7 @@ std::vector<float> InferenceEngine::forward_cached(
                    tensor(prefix + "ln_attention.bias").values);
         const auto qkv = linear(
             normalized, 1, width, 3U * width,
-            tensor(prefix + "attention.qkv.weight").values,
+            tensor(prefix + "attention.qkv.weight"),
             tensor(prefix + "attention.qkv.bias").values);
 
         auto& layer_cache = cache[layer];
@@ -496,7 +533,7 @@ std::vector<float> InferenceEngine::forward_cached(
 
         auto projected = linear(
             attended, 1, width, width,
-            tensor(prefix + "attention.projection.weight").values,
+            tensor(prefix + "attention.projection.weight"),
             tensor(prefix + "attention.projection.bias").values);
         for (std::size_t d = 0; d < width; ++d) x[d] += projected[d];
 
@@ -507,14 +544,14 @@ std::vector<float> InferenceEngine::forward_cached(
         const auto ff_width = 4U * width;
         auto hidden = linear(
             normalized, 1, width, ff_width,
-            tensor(prefix + "feed_forward.network.0.weight").values,
+            tensor(prefix + "feed_forward.network.0.weight"),
             tensor(prefix + "feed_forward.network.0.bias").values);
         for (auto& value : hidden) {
             value = 0.5f * value * (1.0f + std::erf(value * kInvSqrt2));
         }
         const auto feed_forward = linear(
             hidden, 1, ff_width, width,
-            tensor(prefix + "feed_forward.network.2.weight").values,
+            tensor(prefix + "feed_forward.network.2.weight"),
             tensor(prefix + "feed_forward.network.2.bias").values);
         for (std::size_t d = 0; d < width; ++d) x[d] += feed_forward[d];
     }
@@ -526,7 +563,7 @@ std::vector<float> InferenceEngine::forward_cached(
     for (std::size_t output = 0; output < config_.vocab_size; ++output) {
         float sum = 0.0f;
         for (std::size_t d = 0; d < width; ++d) {
-            sum += token_embedding[output * width + d] * x[d];
+            sum += token_embedding.value_at(output * width + d) * x[d];
         }
         logits[output] = sum;
     }
