@@ -32,6 +32,8 @@ internal object VideoExporter {
         prompt: String,
         chaos: Int,
         durationSeconds: Int,
+        sceneModel: NeuralSceneModel?,
+        generationSeed: Long,
         onProgress: (Int) -> Unit
     ): VideoExportResult {
         val outputDirectory = File(
@@ -43,7 +45,7 @@ internal object VideoExporter {
         }
         val file = File(outputDirectory, "kix_weird_" + System.currentTimeMillis() + ".mp4")
         try {
-            encodeMp4(file, prompt, chaos, durationSeconds, onProgress)
+            encodeMp4(file, prompt, chaos, durationSeconds, sceneModel, generationSeed, onProgress)
             return publishVideo(context, file)
         } catch (error: Exception) {
             file.delete()
@@ -56,6 +58,8 @@ internal object VideoExporter {
         prompt: String,
         chaos: Int,
         durationSeconds: Int,
+        sceneModel: NeuralSceneModel?,
+        generationSeed: Long,
         onProgress: (Int) -> Unit
     ) {
         val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
@@ -143,7 +147,9 @@ internal object VideoExporter {
                         HEIGHT.toFloat(),
                         prompt,
                         chaos,
-                        frameIndex.toFloat() / FRAME_RATE
+                        frameIndex.toFloat() / FRAME_RATE,
+                        sceneModel,
+                        generationSeed
                     )
                     val image = if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
                         codec.getInputImage(inputIndex)

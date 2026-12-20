@@ -38,9 +38,19 @@ jobs:
           python -m pip install "numpy>=1.26"
       - name: Run Python tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Train Kix Video neural motion model from random initialization
+        run: python training/train_video_model.py --output artifacts/kix_video_model.json --steps 1200 --samples 12000 --batch-size 128 --seed 20261220
+      - name: Publish trained Kix Video model weights
+        uses: actions/upload-artifact@v4
+        with:
+          name: kix-video-trained-model
+          path: artifacts/kix_video_model.json
+          if-no-files-found: error
+          retention-days: 30
 
   android-build:
     name: Android Kix Video debug APK
+    needs: python-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +67,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Download trained neural scene model
+        uses: actions/download-artifact@v4
+        with:
+          name: kix-video-trained-model
+          path: android/app/src/main/assets
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
         working-directory: android

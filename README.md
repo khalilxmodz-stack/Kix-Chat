@@ -1,72 +1,71 @@
 # Kix Video
 
-**Kix Video** is an experimental Android app that turns short English ideas into strange, intentionally rough animated videos.
+**Kix Video** creates original, intentionally absurd short videos from English ideas. It does not choose a prerecorded clip or paste a ready-made video into the result.
 
-The goal is not polished cinema. Kix Video is designed for absurd short clips: impossible movement, awkward timing, visual glitches, silly characters and deliberately broken-looking cartoon physics.
+## Learned generation pipeline
 
-## Current build
+Kix Video now includes a compact neural motion model trained from random initialization with PyTorch.
 
-The first video-generation prototype is a **procedural 2D video maker**. It renders each frame locally with Android Canvas and encodes the frames as an H.264 MP4 using Android MediaCodec.
+1. The training script creates 12,000 synthetic prompt-conditioned scene-motion examples.
+2. A small neural network learns frame parameters such as actor position, movement, rotation, scale, colors and body-shape scores.
+3. The trained weights are exported to a JSON model and bundled into the Android APK by GitHub Actions.
+4. On the phone, the model predicts four actors frame by frame. Android Canvas draws new characters and objects from those predictions.
+5. Android MediaCodec encodes those newly rendered frames into an H.264 MP4.
 
-- Enter a short video idea in English.
-- Adjust the chaos level from 0% to 100%.
-- Choose a duration from 4 to 12 seconds.
-- Preview the scene while editing.
-- Create a vertical 360 × 640 MP4 at 24 FPS.
-- On Android 10 and newer, the result is saved to the device's Movies/KixVideo gallery folder.
-- No account, chat assistant, imported language model or Internet connection is required.
+There are no prerecorded output videos. Every export is newly rendered, and a fresh random generation seed changes the scene.
+
+## Android app
+
+- English-only video idea input.
+- Chaos slider from 0% to 100%.
+- Video duration from 4 to 12 seconds.
+- Animated preview.
+- Four model-driven cartoon actors with changing positions, shapes, colors and motion.
+- Vertical 360 × 640 output at 24 FPS.
+- Local MP4 export to the app's Movies/KixVideo folder.
+- Offline inference; no account, cloud API or Internet permission is required.
+- ARMv7 and ARM64 Android builds.
 
 Example idea:
 
 ```text
-A chicken driving a car on the moon while eating a giant pizza.
+A chicken becomes a bus, eats the moon and tries to teach a potato how to swim.
 ```
 
-## Important: what it can and cannot do yet
+## Train the model yourself
 
-This version does **not** contain a neural text-to-video model. It uses simple shapes, keyword-based subject selection, animation and controlled visual glitches to create a real MP4 from an idea. The prompt influences the subject and the scene, but the current renderer does not understand every sentence or invent detailed 3D scenes.
+Requirements: Python 3.10+, PyTorch 2.2+ and NumPy 1.26+.
 
-A future AI video backend can replace or extend the procedural renderer. That will require integrating a compatible video-generation model or an external inference service; no provider, API key or cloud service is silently assumed in this version.
+```sh
+python -m pip install -r training/requirements.txt
+python training/train_video_model.py \
+  --output android/app/src/main/assets/kix_video_model.json \
+  --steps 1200 --samples 12000 --batch-size 128
+```
 
-## Build the Android app
+Then build:
 
-Requirements:
-
-- JDK 17
-- Android SDK Platform 35
-- Android NDK 27.2.12479018
-- CMake 3.22.1
-- Gradle 8.9
-
-Build a debug APK:
-
-```bash
+```sh
 cd android
 gradle --no-daemon :app:assembleDebug
 ```
 
-APK output:
+The generated model JSON records its training sample count and validation loss. The CI workflow performs the training automatically and packages the trained model into the APK. It also publishes a separate `kix-video-trained-model` artifact.
 
-```text
-android/app/build/outputs/apk/debug/app-debug.apk
-```
+## Important limitations
+
+This is an actual trained neural **2D motion and scene-parameter model**, not a photorealistic text-to-video diffusion model. It learns how to arrange and move simple cartoon primitives; it does not yet synthesize detailed image pixels, realistic 3D objects, natural speech or arbitrary complex actions. Training examples are generated scene metadata, not a large real-video dataset. The model is a compact first stage designed to run offline on Android ARM32/ARM64.
+
+See [docs/VIDEO_MODEL.md](docs/VIDEO_MODEL.md) for the architecture and training details.
 
 ## Project layout
 
-- `android/` — Android application, procedural scene renderer and MP4 encoder.
-- `engine/` — retained native C++ inference experiments from the previous Kix Chat prototype; not used by the video generator.
-- `training/` — retained model-training experiments from the previous prototype; not used by the video generator.
-- `tests/` — tests for the retained native and training experiments.
-- `.github/workflows/` — native, Python and Android CI builds.
-
-## Roadmap
-
-1. Improve prompt parsing so one idea can describe multiple objects, actions and scene changes.
-2. Add scene timelines, reusable characters, camera movement and more visual glitch types.
-3. Add sound effects and simple generated music.
-4. Add a pluggable text-to-video inference backend when a suitable model or service is selected.
-5. Keep the Android interface and all prompts in English.
+- `android/` — Android app, learned inference, Canvas renderer and MP4 encoder.
+- `training/train_video_model.py` — synthetic dataset generation, training and JSON export.
+- `engine/` — retained native C++ text-model experiments from the previous Kix Chat project.
+- `tests/` — native and Python tests.
+- `.github/workflows/` — CI, model training and Android build automation.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The licenses and terms of any future AI model or media provider will need to be reviewed separately.
+MIT. See [LICENSE](LICENSE). Any future external model or dataset must be reviewed separately.

@@ -33,11 +33,13 @@ class MainActivity : Activity() {
     private lateinit var preview: WeirdPreviewView
     private var lastVideoUri: Uri? = null
     private var lastVideoPath: String? = null
+    private var sceneModel: NeuralSceneModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(12, 14, 27)
         window.navigationBarColor = Color.rgb(12, 14, 27)
+        sceneModel = NeuralSceneModel.loadOrNull(assets)
 
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -61,7 +63,7 @@ class MainActivity : Activity() {
         page.addView(title)
         page.addView(subtitle)
 
-        preview = WeirdPreviewView(this).apply {
+        preview = WeirdPreviewView(this, sceneModel).apply {
             prompt = "A chicken driving a car on the moon"
             chaos = 85
             background = roundedBackground(Color.rgb(29, 27, 52), dp(18).toFloat())
@@ -144,7 +146,8 @@ class MainActivity : Activity() {
         )
 
         statusLabel = TextView(this).apply {
-            text = "Ready. Write your idea in English and create a video."
+            text = sceneModel?.let { "Learned model loaded: " + it.trainingSamples + " synthetic examples." }
+                ?: "Model asset not found. Using the built-in demo motion generator."
             textSize = 12f
             setTextColor(Color.rgb(156, 166, 194))
             setPadding(dp(2), dp(10), dp(2), dp(4))
@@ -190,12 +193,15 @@ class MainActivity : Activity() {
         preview.chaos = chaos
         createButton.isEnabled = false
         openButton.visibility = View.GONE
-        statusLabel.text = "Preparing your weird video..."
+        val generationSeed = System.nanoTime()
+        preview.generationSeed = generationSeed
+        preview.invalidate()
+        statusLabel.text = "The neural scene model is creating new frame layouts..."
         worker.execute {
             try {
-                val result = VideoExporter.export(this, prompt, chaos, duration) { progress ->
+                val result = VideoExporter.export(this, prompt, chaos, duration, sceneModel, generationSeed) { progress ->
                     runOnUiThread {
-                        statusLabel.text = "Rendering frames and encoding MP4... $progress%"
+                        statusLabel.text = "Neural frame generation and MP4 encoding... $progress%"
                     }
                 }
                 runOnUiThread {
