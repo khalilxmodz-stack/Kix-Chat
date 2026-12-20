@@ -1,328 +1,276 @@
 package com.kixchat.app
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
+import android.widget.Toast
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private lateinit var messageList: LinearLayout
-    private lateinit var messageScroll: ScrollView
-    private lateinit var modelStatus: TextView
-    private lateinit var importButton: Button
-    private lateinit var sendButton: Button
-
     private val worker = Executors.newSingleThreadExecutor()
-    private var engineAvailable = false
-    private var modelLoaded = false
-
-    companion object {
-        private const val REQUEST_MODEL = 4102
-        private const val MAX_MODEL_FILE_BYTES = 1024L * 1024L * 1024L
-    }
+    private lateinit var promptInput: EditText
+    private lateinit var chaosSeek: SeekBar
+    private lateinit var durationSeek: SeekBar
+    private lateinit var chaosLabel: TextView
+    private lateinit var durationLabel: TextView
+    private lateinit var statusLabel: TextView
+    private lateinit var createButton: Button
+    private lateinit var openButton: Button
+    private lateinit var preview: WeirdPreviewView
+    private var lastVideoUri: Uri? = null
+    private var lastVideoPath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(11, 16, 32)
-        window.navigationBarColor = Color.rgb(11, 16, 32)
+        window.statusBarColor = Color.rgb(12, 14, 27)
+        window.navigationBarColor = Color.rgb(12, 14, 27)
 
-        val engineVersion = try {
-            NativeBridge.engineVersion().also { engineAvailable = true }
-        } catch (_: UnsatisfiedLinkError) {
-            "المحرك الأصلي غير متاح"
-        } catch (_: Exception) {
-            "تعذر تحميل المحرك"
-        }
-
-        val root = LinearLayout(this).apply {
+        val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.START
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(18), dp(20), dp(18), dp(12))
-            setBackgroundColor(Color.rgb(11, 16, 32))
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(12))
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(dp(18), dp(16), dp(18), dp(24))
+            setBackgroundColor(Color.rgb(12, 14, 27))
         }
 
         val title = TextView(this).apply {
-            text = "Kix Chat"
+            text = "KIX VIDEO"
             textSize = 27f
             setTextColor(Color.WHITE)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
         }
         val subtitle = TextView(this).apply {
-            text = "ذكاء اصطناعي محلي • دون إنترنت"
-            textSize = 13f
-            setTextColor(Color.rgb(139, 157, 184))
-            setPadding(0, dp(4), 0, 0)
+            text = "Turn strange ideas into stranger videos."
+            textSize = 14f
+            setTextColor(Color.rgb(156, 166, 194))
+            setPadding(0, dp(3), 0, dp(14))
         }
-        modelStatus = TextView(this).apply {
-            text = if (engineAvailable) {
-                "$engineVersion\nلم يتم تحميل نموذج بعد"
-            } else {
-                engineVersion
-            }
-            textSize = 11f
-            setTextColor(Color.rgb(96, 214, 177))
-            setPadding(0, dp(7), 0, dp(4))
-        }
-        importButton = Button(this).apply {
-            text = "استيراد نموذج KIX (.kix)"
-            textSize = 13f
-            isAllCaps = false
-            isEnabled = engineAvailable
-            setOnClickListener { openModelPicker() }
-        }
-        header.addView(title)
-        header.addView(subtitle)
-        header.addView(modelStatus)
-        header.addView(importButton)
-        root.addView(header)
+        page.addView(title)
+        page.addView(subtitle)
 
-        messageList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+        preview = WeirdPreviewView(this).apply {
+            prompt = "A chicken driving a car on the moon"
+            chaos = 85
+            background = roundedBackground(Color.rgb(29, 27, 52), dp(18).toFloat())
         }
-        messageScroll = ScrollView(this).apply {
+        page.addView(
+            preview,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(286)
+            ).apply { bottomMargin = dp(14) }
+        )
+
+        addLabel(page, "VIDEO IDEA")
+        promptInput = EditText(this).apply {
+            hint = "Example: A chicken drives a car on the moon..."
+            textSize = 15f
+            minLines = 3
+            maxLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(125, 136, 166))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(Color.rgb(28, 32, 54))
+            setText("A chicken driving a car on the moon while eating a giant pizza.")
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        page.addView(
+            promptInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        )
+
+        addLabel(page, "CHAOS LEVEL")
+        chaosLabel = addValueLabel(page, "85%")
+        chaosSeek = SeekBar(this).apply {
+            max = 100
+            progress = 85
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255, 87, 125))
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255, 87, 125))
+        }
+        page.addView(chaosSeek)
+        chaosSeek.setOnSeekBarChangeListener(seekListener { value ->
+            chaosLabel.text = "$value% - " + chaosDescription(value)
+            preview.chaos = value
+            preview.invalidate()
+        })
+        chaosLabel.text = "85% - Maximum weirdness"
+
+        addLabel(page, "VIDEO LENGTH")
+        durationLabel = addValueLabel(page, "6 seconds")
+        durationSeek = SeekBar(this).apply {
+            max = 8
+            progress = 2
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(104, 215, 190))
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(104, 215, 190))
+        }
+        page.addView(durationSeek)
+        durationSeek.setOnSeekBarChangeListener(seekListener { value ->
+            val seconds = value + 4
+            durationLabel.text = "$seconds seconds"
+        })
+
+        createButton = Button(this).apply {
+            text = "CREATE WEIRD VIDEO"
+            isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(14, 20, 34))
+            background = roundedBackground(Color.rgb(104, 215, 190), dp(14).toFloat())
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+        }
+        page.addView(
+            createButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(54)
+            ).apply { topMargin = dp(15) }
+        )
+
+        statusLabel = TextView(this).apply {
+            text = "Ready. Write your idea in English and create a video."
+            textSize = 12f
+            setTextColor(Color.rgb(156, 166, 194))
+            setPadding(dp(2), dp(10), dp(2), dp(4))
+        }
+        page.addView(statusLabel)
+
+        openButton = Button(this).apply {
+            text = "OPEN LAST VIDEO"
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener { openLastVideo() }
+        }
+        page.addView(openButton)
+
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(
-                messageList,
-                android.widget.FrameLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                page,
+                ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
-        root.addView(
-            messageScroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
+        setContentView(scroll)
 
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(12), 0, 0)
-        }
+        promptInput.addTextChangedListener(SimpleTextWatcher {
+            preview.prompt = it
+            preview.invalidate()
+        })
 
-        val input = EditText(this).apply {
-            hint = "اكتب رسالتك..."
-            textSize = 15f
-            minHeight = dp(52)
-            maxLines = 3
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.rgb(135, 149, 173))
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            background = roundedBackground(Color.rgb(24, 34, 53), dp(16).toFloat())
-        }
-
-        sendButton = Button(this).apply {
-            text = "إرسال"
-            textSize = 14f
-            isAllCaps = false
-            setTextColor(Color.rgb(9, 24, 29))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(
-                Color.rgb(96, 214, 177)
-            )
-        }
-
-        inputRow.addView(
-            input,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        inputRow.addView(
-            sendButton,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(52)
-            ).apply {
-                marginStart = dp(8)
-            }
-        )
-        root.addView(inputRow)
-
-        sendButton.setOnClickListener {
-            val prompt = input.text.toString().trim()
-            if (prompt.isNotEmpty()) {
-                addMessage("أنت", prompt, fromUser = true)
-                input.text.clear()
-                generateReply(prompt)
-            }
-        }
-
-        addMessage(
-            "Kix Chat",
-            "مرحباً! استورد ملف KIXM الذي تم تصديره من أداة التدريب لتفعيل التوليد المحلي.\n" +
-                "هذه نسخة تجريبية من محرك CPU؛ جودة الإجابة تعتمد على بيانات النموذج وتدريبه.",
-            fromUser = false
-        )
-        setContentView(root)
+        createButton.setOnClickListener { createVideo() }
     }
 
-    private fun openModelPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/octet-stream"
+    private fun createVideo() {
+        val prompt = promptInput.text?.toString()?.trim().orEmpty()
+        if (prompt.isBlank()) {
+            promptInput.error = "Write a video idea in English first."
+            return
         }
-        startActivityForResult(intent, REQUEST_MODEL)
-    }
-
-    @Deprecated("Uses the platform document picker for broad Android compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_MODEL || resultCode != Activity.RESULT_OK) return
-        val uri = data?.data ?: return
-        importModel(uri)
-    }
-
-    private fun importModel(uri: Uri) {
-        importButton.isEnabled = false
-        modelStatus.text = "يتم نسخ وفحص النموذج..."
-        worker.execute {
-            var importedFile: File? = null
-            var failure: String? = null
-            try {
-                val destination = File(filesDir, "kix_model.kix")
-                val temporary = File(filesDir, "kix_model.kix.tmp")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(temporary).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > MAX_MODEL_FILE_BYTES) {
-                                throw IOException("ملف النموذج أكبر من الحد المسموح (1 GB)")
-                            }
-                            output.write(buffer, 0, count)
-                        }
-                        output.fd.sync()
-                    }
-                } ?: throw IOException("تعذر فتح الملف المحدد")
-
-                if (!temporary.renameTo(destination)) {
-                    temporary.copyTo(destination, overwrite = true)
-                    temporary.delete()
-                }
-                val loaded = NativeBridge.loadModel(destination.absolutePath)
-                if (!loaded) {
-                    failure = NativeBridge.lastError().ifBlank { "صيغة النموذج غير مدعومة" }
-                    destination.delete()
-                } else {
-                    importedFile = destination
-                }
-            } catch (error: Exception) {
-                failure = error.message ?: "فشل استيراد النموذج"
-            }
-
-            runOnUiThread {
-                importButton.isEnabled = engineAvailable
-                modelLoaded = importedFile != null
-                if (modelLoaded) {
-                    modelStatus.text = "النموذج محمّل محلياً: ${importedFile?.length()} bytes"
-                    addMessage("Kix Chat", "تم تحميل نموذج KIX بنجاح. التوليد يعمل محلياً على الجهاز.", false)
-                } else {
-                    modelStatus.text = "لم يتم تحميل نموذج"
-                    addMessage("Kix Chat", "فشل تحميل النموذج: $failure", false)
-                }
-            }
-        }
-    }
-
-    private fun generateReply(prompt: String) {
-        if (!engineAvailable || !modelLoaded) {
-            addMessage(
-                "Kix Chat",
-                "استورد ملف نموذج KIX أولاً باستخدام الزر الموجود أعلى الشاشة.",
-                fromUser = false
-            )
+        if (prompt.length > 240) {
+            promptInput.error = "Keep your idea under 240 characters."
             return
         }
 
-        sendButton.isEnabled = false
-        modelStatus.text = "KIX يولّد النص محلياً..."
+        val chaos = chaosSeek.progress
+        val duration = durationSeek.progress + 4
+        preview.prompt = prompt
+        preview.chaos = chaos
+        createButton.isEnabled = false
+        openButton.visibility = View.GONE
+        statusLabel.text = "Preparing your weird video..."
         worker.execute {
             try {
-                val response = NativeBridge.generate(prompt, 64)
-                val error = NativeBridge.lastError()
-                runOnUiThread {
-                    sendButton.isEnabled = true
-                    modelStatus.text = "النموذج يعمل محلياً"
-                    if (response.isNotEmpty()) {
-                        addMessage("Kix Chat", response, fromUser = false)
-                    } else {
-                        addMessage(
-                            "Kix Chat",
-                            error.ifBlank { "لم ينتج النموذج نصاً في هذه المحاولة." },
-                            fromUser = false
-                        )
+                val result = VideoExporter.export(this, prompt, chaos, duration) { progress ->
+                    runOnUiThread {
+                        statusLabel.text = "Rendering frames and encoding MP4... $progress%"
                     }
                 }
-            } catch (exception: Exception) {
                 runOnUiThread {
-                    sendButton.isEnabled = true
-                    modelStatus.text = "المحرك جاهز"
-                    addMessage("Kix Chat", "حدث خطأ في التوليد: ${exception.message}", false)
+                    lastVideoUri = result.uri
+                    lastVideoPath = result.savedPath
+                    createButton.isEnabled = true
+                    openButton.visibility = View.VISIBLE
+                    statusLabel.text = "Video created! Saved to " + result.savedPath
+                    Toast.makeText(this, "Your weird video is ready.", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    createButton.isEnabled = true
+                    statusLabel.text = "Video creation failed: " + (error.message ?: "Unknown error")
                 }
             }
         }
     }
 
-    private fun addMessage(sender: String, body: String, fromUser: Boolean) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = if (fromUser) Gravity.END else Gravity.START
-            setPadding(0, dp(6), 0, dp(6))
+    private fun openLastVideo() {
+        val uri = lastVideoUri
+        if (uri == null) {
+            Toast.makeText(this, lastVideoPath ?: "No video found.", Toast.LENGTH_LONG).show()
+            return
         }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No video player is installed.", Toast.LENGTH_LONG).show()
+        }
+    }
 
-        val senderView = TextView(this).apply {
-            text = sender
+    private fun addLabel(parent: LinearLayout, value: String) {
+        parent.addView(TextView(this).apply {
+            text = value
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(104, 215, 190))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        })
+    }
+
+    private fun addValueLabel(parent: LinearLayout, value: String): TextView {
+        return TextView(this).apply {
+            text = value
             textSize = 12f
-            setTextColor(Color.rgb(139, 157, 184))
-            setPadding(dp(3), 0, dp(3), dp(5))
+            setTextColor(Color.rgb(216, 222, 241))
+            parent.addView(this)
+        }
+    }
+
+    private fun seekListener(onValue: (Int) -> Unit): SeekBar.OnSeekBarChangeListener =
+        object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                onValue(progress)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         }
 
-        val bubble = TextView(this).apply {
-            text = body
-            textSize = 15f
-            setTextColor(Color.rgb(235, 241, 250))
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = roundedBackground(
-                if (fromUser) Color.rgb(34, 75, 82) else Color.rgb(24, 34, 53),
-                dp(16).toFloat()
-            )
-            maxWidth = resources.displayMetrics.widthPixels - dp(88)
-        }
-
-        row.addView(senderView)
-        row.addView(bubble)
-        messageList.addView(row)
-        messageScroll.post { messageScroll.fullScroll(View.FOCUS_DOWN) }
+    private fun chaosDescription(value: Int): String = when {
+        value < 20 -> "Mostly normal"
+        value < 45 -> "A little strange"
+        value < 70 -> "Very weird"
+        else -> "Maximum weirdness"
     }
 
     private fun roundedBackground(color: Int, radius: Float): GradientDrawable =

@@ -1,130 +1,72 @@
-# Kix Chat
+# Kix Video
 
-**Kix Chat** is an open-source, offline-first Android language-model project. Kix model weights are initialized from random values and trained by the project; no pretrained model is silently downloaded or bundled.
+**Kix Video** is an experimental Android app that turns short English ideas into strange, intentionally rough animated videos.
 
-> **Current status:** experimental language-model training and inference toolkit. The repository includes a provenance-gated Arabic/English source pipeline, resumable CUDA pretraining, assistant-only supervised instruction tuning, and a C++ generation runtime with per-request KV cache. Large source dumps and GPU-produced checkpoints are downloaded or created outside Git and are not bundled.
+The goal is not polished cinema. Kix Video is designed for absurd short clips: impossible movement, awkward timing, visual glitches, silly characters and deliberately broken-looking cartoon physics.
 
-## Project principles
+## Current build
 
-- Train Kix from random initialization; only use training sources whose rights have been reviewed for the intended use.
-- Keep inference on-device. The Android app has no Internet permission.
-- Keep provenance, attribution, license and dataset checksums with source material.
-- Make limitations visible: scripts do not make an unreviewed dataset licensed or guarantee semantic safety.
+The first video-generation prototype is a **procedural 2D video maker**. It renders each frame locally with Android Canvas and encodes the frames as an H.264 MP4 using Android MediaCodec.
 
-## Repository layout
+- Enter a short video idea in English.
+- Adjust the chaos level from 0% to 100%.
+- Choose a duration from 4 to 12 seconds.
+- Preview the scene while editing.
+- Create a vertical 360 × 640 MP4 at 24 FPS.
+- On Android 10 and newer, the result is saved to the device's Movies/KixVideo gallery folder.
+- No account, chat assistant, imported language model or Internet connection is required.
 
-- android/ — Android application and JNI.
-- engine/ — C++ KIXM reader, CPU Transformer and KV-cached generation.
-- training/ — data acquisition/import, corpus cleaning, PyTorch model, pretraining and instruction-tuning.
-- tests/ — data, model, training and native tests.
-- .github/workflows/ — CI and an opt-in self-hosted GPU training workflow.
+Example idea:
 
-## Download a large Arabic/English source corpus
+```text
+A chicken driving a car on the moon while eating a giant pizza.
+```
 
-The repository provides a resumable downloader for official Wikimedia Wikipedia dumps:
+## Important: what it can and cannot do yet
 
-    python training/download_wikimedia.py --languages ar en
+This version does **not** contain a neural text-to-video model. It uses simple shapes, keyword-based subject selection, animation and controlled visual glitches to create a real MP4 from an idea. The prompt influences the subject and the scene, but the current renderer does not understand every sentence or invent detailed 3D scenes.
 
-It downloads current Arabic and English article XML dumps to
-training/data/downloads/, records SHA-256 and retrieval metadata, and keeps
-interrupted partial downloads resumable. The dump files are multi-gigabyte and
-intentionally excluded from Git.
+A future AI video backend can replace or extend the procedural renderer. That will require integrating a compatible video-generation model or an external inference service; no provider, API key or cloud service is silently assumed in this version.
 
-**Rights are not auto-approved.** Wikimedia articles can include third-party
-material and carry attribution/share-alike conditions. The downloader and XML
-importer mark rights as requiring review; review the current source terms and
-the actual snapshot before setting rights_confirmed=true in the manifest. See
-the Arabic/English data source guide.
+## Build the Android app
 
-After reviewing and importing the source dumps:
+Requirements:
 
-    python training/prepare_corpus.py
-    python training/clean_corpus.py --input training/data/curated_corpus.txt
+- JDK 17
+- Android SDK Platform 35
+- Android NDK 27.2.12479018
+- CMake 3.22.1
+- Gradle 8.9
 
-The manifest verifies source hashes and optional page-attribution hashes.
-Corpus preparation streams 1 MiB chunks, and cleaning streams documents with
-on-disk SQLite deduplication.
+Build a debug APK:
 
-## Pretrain from scratch on CUDA
+```bash
+cd android
+gradle --no-daemon :app:assembleDebug
+```
 
-Install a CUDA-enabled PyTorch build that matches the GPU/driver. Training reads
-the UTF-8 corpus through a memory map, so it does not make a full in-memory token
-copy.
+APK output:
 
-    python -m pip install -r training/requirements.txt
-    python training/train.py --data training/data/clean_corpus.txt \
-      --device cuda --require-cuda --precision bf16 --sdpa \
-      --gradient-checkpointing --steps 100000 --batch-size 8 \
-      --block-size 256 --gradient-accumulation 4 \
-      --checkpoint-interval 500 \
-      --metrics artifacts/kix-training-metrics.jsonl \
-      --output artifacts/kix-pretrain.pt
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
 
-Each metrics record stores batch/train/validation loss, best validation loss,
-process peak RAM and CUDA memory measurements. The checkpoint is resumable and
-preserves optimizer, scaler and RNG states. See the GPU and data preparation
-guide.
+## Project layout
 
-A manual GitHub Actions workflow is provided for a registered self-hosted runner
-labelled gpu. Standard GitHub-hosted runners are not used to claim GPU training.
+- `android/` — Android application, procedural scene renderer and MP4 encoder.
+- `engine/` — retained native C++ inference experiments from the previous Kix Chat prototype; not used by the video generator.
+- `training/` — retained model-training experiments from the previous prototype; not used by the video generator.
+- `tests/` — tests for the retained native and training experiments.
+- `.github/workflows/` — native, Python and Android CI builds.
 
-## Instruction tuning
+## Roadmap
 
-Prepare reviewed JSONL conversations (one record per line):
-
-    {"messages":[{"role":"user","content":"ما عاصمة الجزائر؟"},{"role":"assistant","content":"الجزائر العاصمة."}]}
-    {"messages":[{"role":"user","content":"What is KIX?"},{"role":"assistant","content":"KIX is an experimental language-model project."}]}
-
-Only assistant response tokens are supervised:
-
-    python training/instruction_tune.py --data training/data/instructions.jsonl \
-      --base-checkpoint artifacts/kix-pretrain.pt --device cuda --require-cuda \
-      --steps 5000 --output artifacts/kix-instruct.pt
-    python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
-      --output artifacts/kix-instruct.kix
-
-Never train on private conversations or personal data without an appropriate
-legal basis and consent. Review training conversations for quality and safety.
-
-## Export and run on Android
-
-    python training/export_model.py --checkpoint artifacts/kix-instruct.pt \
-      --output artifacts/kix-instruct.kix
-
-Build the Android app from android/ with JDK 17, Android SDK 35, NDK
-27.2.12479018 and Gradle 8.9:
-
-    gradle --no-daemon :app:assembleDebug
-
-In Kix Chat, tap **Import KIX model** and select the exported .kix file. KIXM v1
-FP32 and KIXQ v1 mixed FP32/INT8/INT4 files are supported. Rank-2 matrices are
-quantized; norm and bias vectors stay FP32. Quantized weights remain packed in
-native memory, while the current scalar reference matmul dequantizes during dot
-products. See docs/MODEL_FORMAT.md.
-
-## Native inference and KV cache
-
-KIXM v1 contains little-endian FP32 tensors with per-tensor FNV-1a checksums.
-The reader validates tensor names/shapes, sizes, checksums, finite values,
-quantization scales/ranges and trailing data. The exporter supports KIXQ INT8/INT4
-files through --quantization int8 or --quantization int4. Generation keeps
-per-layer key/value states for the active request and appends one row for each
-generated byte. When the absolute-position context window slides, the cache is
-rebuilt to preserve the model's existing position semantics.
-
-The runtime remains a portable scalar C++ CPU reference implementation. It does
-not yet contain optimized ARM SIMD/NEON kernels, thread-pool scheduling or
-quantized-weight kernels. The tokenizer is UTF-8 byte-level, so it uses many
-tokens for Arabic and other non-ASCII text. Model quality depends on scale, data
-quality, tokenizer efficiency and evaluation; the bootstrap corpus is only a
-software smoke test.
-
-## CI
-
-Pushes to main run C++ tests, Python data/model tests, PyTorch/C++ generation
-parity and an Android debug APK build. See Actions.
+1. Improve prompt parsing so one idea can describe multiple objects, actions and scene changes.
+2. Add scene timelines, reusable characters, camera movement and more visual glitch types.
+3. Add sound effects and simple generated music.
+4. Add a pluggable text-to-video inference backend when a suitable model or service is selected.
+5. Keep the Android interface and all prompts in English.
 
 ## License
 
-MIT. See LICENSE. Dataset rights are separate from the repository software
-license.
+MIT. See [LICENSE](LICENSE). The licenses and terms of any future AI model or media provider will need to be reviewed separately.
